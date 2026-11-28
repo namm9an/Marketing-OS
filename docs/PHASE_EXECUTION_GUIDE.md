@@ -1,13 +1,13 @@
 # Marketing OS — how to execute and resume every phase
 
-Updated: 19 November 2026 (Asia/Calcutta).
+Updated: 25 November 2026 (Asia/Calcutta).
 Owner-requested operating procedure and local project memory. **Read before any
 phase build, remediation, review or resumption.** This applies to every phase,
-not just Phase 3. It explains how to USE the three specs and skills, not another
-visual blueprint or another copy of the 39 design checks.
+including child phases. Use this guide to read the four source documents,
+complete each milestone and run its acceptance checks.
 
-Local-only, Git-ignored. Do not stage, commit, push, deploy or publish this guide
-or the three planning files without a new owner instruction. See the saved
+This guide is tracked. Keep edits to the project documents in the working tree
+until the owner authorizes a commit or publication. See the saved
 checkpoint and its linked evidence for the actual application results.
 
 ## 1. Mandatory starting sequence
@@ -24,11 +24,11 @@ checkpoint and its linked evidence for the actual application results.
    and [milestone sequence](MARKETING_OS_BLUEPRINT_PLAN.md#milestones-for-every-phase).
    Look one phase ahead for interfaces, accepted artifacts and decisions this
    work must hand over.
-3. Read that phase's actual requirements and all-phase counterpart in
-   [design/layout](DESIGN_AND_LAYOUT.md) and [animation](ANIMATION.md). Read the
-   relevant entries in the [website study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md)
-   when the phase reading table identifies a technique or an open question.
-   The study supplies selective mechanics and evidence confidence.
+3. Open the corresponding sections in [Animation](ANIMATION.md) and
+   [Design and Layout](DESIGN_AND_LAYOUT.md) and consult the
+   [Website Reference Study](WEBSITE_REFERENCE_STUDY.md). Use the blueprint’s
+   reading row to start. Record the reference finding that informs the work,
+   the accepted project evidence that supersedes it, or why it adds no requirement.
 4. Compare those documents with what was actually built. Identify inherited code,
    broken/rejected work, preserved functionality, missing requirements and stale
    documentation. Read the owning code/contracts before changing them.
@@ -55,13 +55,32 @@ its affected checks; preserve actual historical results.
 | Actual code and tests | What is implemented and how do frontend/backend connect? | Trace the real entry/state/data/API path; documents cannot establish runtime truth |
 | This guide | How do I turn all that into a completed phase and resume correctly? | Follow the procedure and save the last verified milestone with its evidence |
 
-Use the same blueprint requirement IDs in all four readings. For each active
-milestone, carry a short record of the design/layout section, the animation
-section, the relevant study passage or accepted prior evidence, and the
-observation or test that will close the work. Later phases inherit the accepted
-behavior recorded there. Examples include the Phase 4 comparison selection,
-the Phase 8 shared agent identity, the Phase 9 header and section glides, and
-the Phase 12 touch and reduced-motion behavior.
+### Before building each milestone
+
+1. In the **Blueprint**, read the milestone itself and its requirement IDs.
+   Record the deliverable, inherited behavior and the next milestone’s dependency.
+2. In **Animation**, check the trigger, input, movement, end state, interruption
+   and fallbacks for those requirements. Record which ones apply.
+3. In **Design and Layout**, check the composition and states, then verify the
+   [typography, spacing and geometry scale](DESIGN_AND_LAYOUT.md#5-typography-spacing-and-geometry).
+   Record the current tokens or intended measurements for type, padding, gaps,
+   gutters and hit targets wherever the milestone touches them. Include the
+   relevant widths, wrapping, focus and contrast in the evidence plan.
+4. In the **Website Reference Study**, consult the passages relevant to the
+   milestone. Record what was observed and which part informs this project.
+   If the work has no relevant reference, note the reason in the same row.
+5. In **this guide**, use the [required rule sets](#required-rule-sets), choose
+   the skills or roles in §5 and decide which visitor action, render or test
+   proves the milestone. Implement after reconciling the four readings. Run the
+   targeted checks and save results before moving to the next milestone.
+
+Record one row per milestone with the blueprint IDs, links to the relevant
+sections in the other three source documents, the scale and rule checks that
+apply, the skill or role, the expected user action and the evidence. For
+example, Phase 3 M3 links its gallery requirements to the input and fallback
+rules in Animation, the gallery layout and target sizes in Design and Layout,
+and the Orbit Sphere clip in the study. Its regression moves the cursor with
+zero buttons held, then clicks once to open the selected image’s dossier.
 
 A phase ledger is not a rigid feature list. New owner feedback, a new relevant
 reference or a discovered integration fact must be reconciled into ALL affected
@@ -70,6 +89,26 @@ mark superseded choices and invalidate affected evidence before continuing.
 Do not quietly implement against one file while the other two describe another
 experience. The owner's latest explicit decision takes precedence; ambiguity is
 an owner question, not permission to guess.
+
+<a id="required-rule-sets"></a>
+### Required rule sets
+
+Use this list at milestone planning and again at the phase audit. The linked
+sections hold the full wording. Put applicable requirements into the milestone
+row before coding, then record the evidence and verdict at review.
+
+| Rule set | Where to read it and what to check |
+|---|---|
+| **10 CSS techniques (C01–C10)** | [CSS technique register](DESIGN_AND_LAYOUT.md#additional-cssdesign-technique-register--17-november). Review nested radii, translucent borders, OKLCH colours, gradient interpolation, icon stroke weight, carousel edge fades, blur during icon swaps, dark-mode elevation, mobile viewport units and multiply blending. Apply each where its underlying pattern exists. |
+| **39 design checks** | [20 ways to unslop the design (U01–U20)](DESIGN_AND_LAYOUT.md#a-all-20-ways-to-unslop-the-design) plus [19 AI-design-slop indicators (S01–S19)](DESIGN_AND_LAYOUT.md#b-all-19-supplied-ai-design-slop-indicators). Read the current wording for each applicable ID before building. Check the approved paper/dither, the green-status-dot exclusion, useful icon/label choices and specific hero copy. Give each of the 39 its own evidence and verdict in the phase audit. |
+| **Animation rules and acceptance** | [21 motion notes (M01–M21)](ANIMATION.md#7-timing-and-all-21-supplied-motion-notes), [motion acceptance checks (A01–A24)](ANIMATION.md#12-motion-acceptance-checklist) and [physical-scene principles (P01–P13)](ANIMATION.md#motion-and-physical-scene-principles). Check actual timing, interruption, input ownership, useful feedback and fallback. |
+| **UX laws (P14–P21 and applied criteria)** | [UX and interface principles](ANIMATION.md#ux-and-interface-principles) and [design criteria](DESIGN_AND_LAYOUT.md#15-ux-principles-added-to-the-research-and-review-criteria). Include visible comparison selections, a first-use task and explicit generation and review actions in the owning milestone. |
+| **Sitewide reference-application checks (V01–V12)** | [Reference-application checklist](DESIGN_AND_LAYOUT.md#c-sitewide-reference-application-checks). Verify the milestone fits the connected journey and preserves the applicable reference decisions and usability safeguards. |
+
+For every rule set, record `PASS`, `FAIL`, `BLOCKED` or `N/A` with evidence or
+a reason. Use `N/A` for a technique whose underlying pattern is absent, such
+as an edge fade when there is no horizontal carousel. A missing required
+behavior remains `FAIL` or `BLOCKED`.
 
 ## 3. Understand, research or ask — before coding
 
@@ -125,7 +164,7 @@ An omitted optional technique gets a reason; an absent REQUIRED feature is not N
 | Pixel loading | INSIDE the loading visual/agent stage; page/navigation remain usable | Actual assets/components loading only; immediate ready/cached path, honest failed/retry state; no full-page arrival cover, fake percentage or artificial delay |
 | Vector Wordmark | Current-size first-screen product name, with Marketing Helper as working copy | Nearby letters reveal pointer-local guides, squares and coordinates. Preserve a crisp resting heading and a reduced-motion equivalent. |
 | Spider Button | Explore the agents, confirmed earlier | Stable native action/focus/hit area; bounded palette-adapted effect, direct exploration and no inference |
-| Clockwise gallery | Five-role circular/spiral discovery, confirmed earlier | Main scroll holds/reverses; all roles directly reachable; identity/content synchronized, no idle drift |
+| Agent gallery | Third section. The Anti Gravity candidate has 20 named artifacts and five role controls. Its pixel-art SVGs are scoped to the Orbital Sphere and matching dossier artifacts. | Lenis smooths desktop wheel travel. Review inner hover, edge rotation and drag. Activation opens the non-modal desktop drawer or narrow modal. Wave remains a local trial. |
 | Section glide and header | Normal-flow headline and actions, quiet intro then orbit. Trial visible links and a bounded expandable alternative. | A scroll-linked handoff holds on pause and reverses on reverse. Hover and focus give feedback. Explicit activation opens an optional drawer. Phase 9 settles the chosen treatments. |
 | Role explanation | Separate How it works action, one shared stage, PR first | 2D proof in Phase 5, timed playback in Phase 6 and independent remaining-role work in Phase 7. Preserve review-state truth and readable fallbacks. |
 
@@ -153,9 +192,10 @@ usable directly here; their presence does not create new tools or web-menu entri
 
 | Work | Required/default skill or role | Concrete use / limit |
 |---|---|---|
-| Phase implementation/remediation | [Ponytail](/workspace/agent-toolkit/skills/ponytail/SKILL.md) by default | Choose the installed implementation skill that best matches the work. Pair it with a focused second skill when useful and record why. Preserve the complete scope and gate. |
+| Phase implementation/remediation | [Ponytail](/workspace/agent-toolkit/skills/ponytail/SKILL.md) by default | Apply Occam’s razor here. First try existing project code or a platform feature that fully meets the requirement. Add a dependency or abstraction when there is a concrete benefit. Preserve the complete scope, accessibility, validation and tests. Pair with a focused skill when useful. |
 | Design craft and rendered review | [Hallmark](/workspace/agent-toolkit/skills/hallmark/SKILL.md) | Apply our custom identity, quality gates and real rendered evidence; no random theme/palette or rule that ends required fixes early |
 | Translate actual design evidence to code | [build-design](/workspace/agent-toolkit/skills/build-design/SKILL.md) | Map supplied/reviewed frames to project tokens/components and compare actual render; inspiration is not a pixel-perfect brief; estimates are labelled |
+| Authored product stills and walkthroughs | [Stageshow](/workspace/Marketing-OS/.agents/skills/stageshow/SKILL.md) | Phase 5 M2 for PR & Policy stills and the result poster. Phase 6 M2/M4 for playback and desktop/narrow rehearsal. Reuse where another role needs an authored illustration. Use project tokens and components. Keep the cursor and scene clock local. |
 | React state/components/motion integration | [React specialist](/workspace/agent-toolkit/agents/react-specialist.toml) | Delegate a specific implementation or review boundary, permitted files and acceptance; no vague “improve UI” assignment |
 | Phase completeness audit | [Ponytail audit](/workspace/agent-toolkit/skills/ponytail-audit/SKILL.md) | Explicitly extend report scope to every phase item + both counterpart specs + actual design evidence; skill alone is not a magic checklist verifier |
 | Phase/connected-code review | [Ponytail review](/workspace/agent-toolkit/skills/ponytail-review/SKILL.md) | Read all implemented phase code and connected frontend/backend callers/tests, including relevant unchanged paths |
@@ -172,6 +212,15 @@ the existing Playwright harness with webapp-testing or better-accessibility for
 a concrete browser or keyboard question. At the last milestone run the
 required audit and review plus the selected checks from the owning skills.
 Consider an addition only for a specific known capability gap.
+
+Stageshow’s [framing](/workspace/Marketing-OS/.agents/skills/stageshow/references/framing.md)
+and [rehearsal](/workspace/Marketing-OS/.agents/skills/stageshow/references/rehearse.md)
+complement Hallmark and build-design. Use original product content and the
+project’s Playwright harness. Verify the result poster, both shipping widths,
+focus and interruption, and that playback has no generation, review or memory
+side effects. The skill is installed in the local toolkit. See the
+[library study](WEBSITE_REFERENCE_STUDY.md#illustration-and-rendering-tools) for
+Phase 11’s Pretext trial and the Spark and Canvas UI dispositions.
 
 ### Subagent handoff and return contract
 
@@ -206,8 +255,8 @@ whole phase on the final candidate.
    data, backend contracts and the original capture/Claude snapshots.
 2. Run Ponytail audit as a READ-ONLY report of the implemented phase against the
    current phase contract, design/layout, animation and relevant reference/owner
-   decisions. Include all 20 unslop and 19 slop-indicator checks, relevant V/C/M/P/A
-   criteria and every assigned component/background/motion treatment.
+   decisions. Use the [required rule sets](#required-rule-sets) for the phase
+   checklist. Include every assigned component, background and motion treatment.
 3. For each requirement report `ID | exact requirement | implementation/file |
    observed evidence/test/revision | PASS/FAIL/BLOCKED/N/A + reason`.
    Check that an effect is in the right place and behaves correctly, not merely
@@ -242,10 +291,25 @@ example, Phase 5 includes all Phase 1–5 checks on the same candidate:
 - Normal-motion visual/interaction inspection, static/reduced-motion/failure
   equivalents, relevant performance/resource and existing device safeguards.
 
-Use the actual commands in blueprint §5 and the existing tools/verify_phase.py
-runner. Controlled inference/test identities/temp databases are routine; do not
-make paid captures for every replay/screenshot or disable quotas/validation to
-make tests pass. A documentation-only change does not claim those suites ran.
+### Test commands and evidence
+
+Run the milestone-specific tests as each milestone finishes. At phase close,
+run the [shared verification runner](../tools/verify_phase.py) from the repo
+root. For example, use the following for Phase 4 and substitute the current
+phase ID for other phases.
+
+```bash
+.venv/bin/python tools/verify_phase.py F04 --output /tmp/marketing-phase-4-verification
+```
+
+The runner executes backend unit and integration tests, frontend unit tests,
+lint, build, Vite browser tests and compiled-app browser tests. Attach its
+`report.json` and logs to the checkpoint. On the same candidate, record the
+phase-specific acceptance checks, API/security scope and manual visual and
+interaction evidence described in the [Blueprint gate](MARKETING_OS_BLUEPRINT_PLAN.md#5-mandatory-gate-for-every-implementation-phase).
+Keep executable tests in the existing test suites. Use controlled inference,
+test identities and temporary databases. For a guide-only edit, verify the
+document links and procedure against the runner and record that scope.
 
 ### Simulate how a visitor actually uses this phase
 
@@ -263,6 +327,25 @@ Return a failure to the owning milestone, fix it, repeat the affected audit
 and code review, then rerun cumulative verification on the new revision.
 Record owner visual acceptance and technical evidence separately before
 opening the next phase.
+
+<a id="browser-and-server-security-checks"></a>
+### Browser and server security checks
+
+Use the existing application and browser suites with local fixtures and
+controlled inference. Add the following coverage at the next implementation
+verification and carry it through the common gate. Record each test’s scope
+and evidence alongside the [Blueprint gate](MARKETING_OS_BLUEPRINT_PLAN.md#5-mandatory-gate-for-every-implementation-phase).
+
+| Check | Evidence to record |
+|---|---|
+| Provider secret stays server-side | Scan tracked files and history with redacted results. Build with a dummy provider key and verify it is absent from served files, browser responses and client logs. |
+| Record access follows server authorization | Verify decision, thread and review routes with changed or missing IDs, anonymous access and the actual operator and agent scopes. Check authenticated negative cases where a scope boundary exists. Confirm failures leave saved state alone. Direct `/console` entry exposes only the login interface to visitors. |
+| Retrieved text stays untrusted | Use a controlled source fixture with instruction-like text. Verify the result remains evidence, with no unauthorized access, review decision or memory write. Keep the existing checks for direct user prompts, quotas and invalid request shapes. |
+
+For surfaced text, verify React renders untrusted saved labels and content as
+text in the actual browser where applicable. Check real numeric bounds and bound
+query parameters on server input. Checkout, payments, redemption, public signup,
+code login and uploads receive specific tests if those features enter scope.
 
 ### Backend gap discovered during any phase
 
@@ -303,7 +386,7 @@ opening the next phase.
 
 ```mermaid
 flowchart TB
-    Resume["Read AGENTS and this guide; verify checkpoint/files/code"] --> Read["Read current phase + design/layout + animation + relevant references"]
+    Resume["Read AGENTS and this guide; verify checkpoint/files/code"] --> Read["Read milestone in Blueprint, then Animation, Design and Layout, and Website Reference Study"]
     Read --> Understand{"Do purpose, placement, behaviour, data and tests make sense?"}
     Understand -->|"Technical gap"| Research["Inspect code/docs/source; bounded proof; record limits"]
     Research --> Read
@@ -312,8 +395,8 @@ flowchart TB
     Update --> Read
     Understand -->|"Yes"| Build["M1–M4: understood scope, selected implementation and design skills, targeted checks"]
     Build --> Progress["Save milestone evidence and next checkpoint"]
-    Progress -->|"Next build milestone"| Understand
-    Progress -->|"M5"| Audit["Ponytail completeness audit: phase + both specs + all checks + real evidence"]
+    Progress -->|"Next build milestone"| Read
+    Progress -->|"M5"| Audit["Ponytail completeness audit: reconcile all four source documents and apply the required rule sets"]
     Audit --> Complete{"Every required item implemented correctly?"}
     Complete -->|"No"| Fix["Ponytail remediation; update specs first if intention changed"]
     Fix -->|"Owning milestone"| Build
@@ -338,7 +421,7 @@ flowchart TB
     Owner -->|"Reject/change"| Update
     Owner -->|"Pending"| Hold["Keep OPEN; save exact pending review"]
     Owner -->|"Accept"| Save["Save exact completion evidence and checkpoint"]
-    Save --> Next["Read next phase afresh; reconcile three files, applicability and questions"]
+    Save --> Next["Read next phase afresh; reconcile all four source documents and open questions"]
     Next --> Resume
     Interrupt["Interruption/context change at any point"] --> Checkpoint["Save current phase/decision/evidence/next action"]
     Checkpoint --> Resume
@@ -395,6 +478,158 @@ Next-phase eligibility and why:
 
 ## 12. Saved checkpoint — resume here
 
+**Test-only update on `0c12db8`, 29 November.** The three browser specs now
+exercise the combobox with mouse and keyboard, use accessible button names,
+and verify the loaded dossier responds to a wheel gesture while keeping the
+toolbar pinned and the page stationary. All 44 tests passed in
+[development](/workspace/reviews/0c12db8/test-updates/final-vite/results.log)
+and [compiled mode](/workspace/reviews/0c12db8/test-updates/browser-compiled.log).
+The 426 backend tests, 91 frontend unit tests and build also passed. The
+test updates were pushed in `4658d04` on `feat/frontend-overhaul`. The owner
+asked for a second opinion before changing
+the production UI. The `TopDock` lint finding and expanded listbox
+accessibility finding remain open.
+
+**Overhaul verification at `0c12db8`, 28 November.** The pulled revision's
+[full suite](/workspace/reviews/0c12db8/full-suite/report.json) ran all six
+lanes. The 426 backend and 91 frontend unit tests passed, as did the build.
+The same eight cases failed in both 44-test browser suites. Six still
+expected native select controls. The other two assumed one DOM text copy
+per button and checked dossier scroll before its content was ready.
+Diagnostic copies using the current controls, accessible names and settled
+content passed. The checked-in suite remains red. Lint flagged a missing
+`startLoop` effect dependency in `TopDock`. The expanded selector also
+failed [Axe](/workspace/reviews/0c12db8/dropdown-accessibility.json) because
+the listbox contains children with `role="separator"`. Resume from this
+revision's evidence for Phase 6 readiness.
+
+**Frontend publication.** The owner authorized two commits on
+`feat/frontend-overhaul`. GitHub now points to `ddb7ca0` (PR claim
+explanation), after `1bda456` (specialist comparison). Each commit's
+frontend code and tests match the hashes in its phase verification report.
+The planning docs and review evidence are local. See the Phase 5 checkpoint
+below for the remaining visual review.
+
+**Phase 6 handoff preparation.** Start from the [Phase 6 contract](MARKETING_OS_BLUEPRINT_PLAN.md#phase-6-completion-contract),
+the [scene controls](ANIMATION.md#5-scene-controls-and-comparison-behaviour)
+and the owner-selected Claim markup [opening](/workspace/reviews/phase-5/markup-claim-1440.png),
+[checkpoint](/workspace/reviews/phase-5/markup-checkpoint-1440.png) and
+[result](/workspace/reviews/phase-5/markup-result-1440.png) frames. The visitor
+should see the original wording, the connection between the flagged phrase
+and FTC guidance, then the revised wording and distinctly labelled human-review
+requirement. Use Stageshow rehearsal to test pace on desktop and in the narrow
+dossier. Time-based playback starts from explicit **How it works** when data is
+ready. Preserve reading access, freeze the beat on pause, and hold the result
+when the sequence finishes. Close, role switch, Back, and reduced-motion
+changes must cancel the active timeline. Use the Phase 5 static poster and
+[measured cost](/workspace/reviews/phase-5/lifecycle.json) as the fallback and
+baseline. Integrated visual review remains open. This checkpoint introduces
+no playback code.
+
+**Phase 5 starting checkpoint, 28 November.** The owner authorized starting
+Phase 5. The Phase 4 technical report still applies to its working-tree
+candidate. Its visual sign-off has not been separately recorded.
+
+| Milestone | Requirement and evidence |
+|---|---|
+| M1 · Scope and bindings | [Phase 5 contract](MARKETING_OS_BLUEPRINT_PLAN.md#phase-5-completion-contract), [design](DESIGN_AND_LAYOUT.md#8-role-specific-2d-explanations), [motion](ANIMATION.md#4-role-specific-2d-explanation-family) and [study](WEBSITE_REFERENCE_STUDY.md#illustration-and-rendering-tools). The [PR record](../frontend/public/examples/pr.json) supplies brief, result, rationale, considerations, cited guidance and the review-required flag via the existing catalog. The source guides wording. The example describes a proposed communication and separately requests human review. |
+| M2 · Visual review | Owner selected **A · Claim markup** after reviewing [two layouts](/workspace/reviews/phase-5/phase-5-layouts.html). Stageshow framing uses the existing dither and paper, 16 px body type and 44 px controls. [Prototype checks](/workspace/reviews/phase-5/preview-checks.json). |
+| M3 · Implementation | Claim markup opens from either surface in the existing shared stage. It reads through the existing catalog and shares its loader with the comparison and dossier. The PR outline stays available while loading and on failure. Retry moves focus back to the stage heading and rechecks a previously unavailable manifest. [Targeted browser evidence](/workspace/reviews/phase-5/targeted-browser.log). |
+| M4 · Render and lifecycle | [Integrated checks](/workspace/reviews/phase-5/integrated-checks.json) cover 360–1440 px, both entry points, source attribution, failure and retry. The [targeted run](/workspace/reviews/phase-5/targeted-confirmed.log) verifies the return button is visible after a runtime reduced-motion change. [Lifecycle evidence](/workspace/reviews/phase-5/lifecycle.json) records a 124 ms first opening after catalog load, zero bytes on open, and node/listener counts stable across 12 cycles. The showcase build adds 1.12 kB gzip across JS and CSS relative to Phase 4. |
+| M5 · Review and close | [Design audit](/workspace/reviews/phase-5/design-and-motion-audit.md), [connected code review](/workspace/reviews/phase-5/code-review.md) and [cumulative run](/workspace/reviews/phase-5/final-verification/report.json). Capture owner review of the implemented poster and carry the accepted frames into Phase 6. |
+
+The working tree contains the implementation and tests. The standalone
+review artifact stays in the local evidence directory. Use the implemented
+poster for visual approval and retain its reviewed frames for Phase 6.
+
+**Technical gate passed.** All 426 backend, 91 frontend unit, and 44 browser
+tests in each mode passed. Build and lint passed. The backend count includes
+16 API contract and 62 security cases. The report hashes match the current
+frontend and tests. The dummy-provider build matched the ordinary build
+byte for byte, with zero canary hits. Dependency scans reproduced Phase 4
+counts. Captures use fallback fonts after the two remote font stylesheets
+failed in Chromium. Phase 5 is at M5 for owner review of the integrated
+[desktop poster](/workspace/reviews/phase-5/integrated-results-1440.png) and
+[narrow dossier](/workspace/reviews/phase-5/integrated-dossier-390.png).
+
+**Phase 4 implementation candidate, 27 November.** Base `a59810a` on
+`feat/frontend-overhaul`, with comparison and browser tests in the working tree.
+Results starts with Branding and PR & Policy. Each uses its own brief and
+recommendation from the existing labelled illustrative catalog. The comparison
+persists during an in-page visit and can open one static explanation at a time.
+Phase 5 can use this shared stage for the PR stills after Phase 4 owner review.
+The current PR record requests human review and contains no decision.
+
+**Technical gate passed.** All 426 backend tests, 91 frontend unit tests and
+40 browser tests in each mode passed. The backend count includes 16 API
+contract cases and 62 security cases. Build and lint passed with the existing
+lint and chunk-size warnings. The final app and test file hashes match the
+verification report. Production npm reported zero advisories. The existing
+dev npm and installed Python advisory counts remain 15 and 14. See the
+[review and security scope](/workspace/reviews/phase-4/code-review.md).
+Phase 4 stays at M5 for owner review of Results and the shared explanation.
+
+| Milestone | Evidence |
+|---|---|
+| M1 · Scope | [Blueprint](MARKETING_OS_BLUEPRINT_PLAN.md#phase-4-completion-contract), [Results composition](DESIGN_AND_LAYOUT.md#7-visitor-facing-agent-comparison), [controls and timing](ANIMATION.md#5-scene-controls-and-comparison-behaviour). Strata demonstrated visual focus. This site applies explicit selection and adds a read-only comparison. |
+| M2 · Layout | [Desktop](/workspace/reviews/phase-4/results-1440.png) and [narrow](/workspace/reviews/phase-4/results-390.png) evidence. Reuses paper, ink, dither and typography. The 48 px selects, 44 px actions and aligned desktop fields keep focus on the recommendations. Narrow Results stacks in reading order. |
+| M3 · Behavior | [Walkthrough](/workspace/reviews/phase-4/results-walkthrough.mp4) shows the shared explanation and independent replacement. A single browser history entry follows the latest explanation. Return restores its control and scroll. |
+| M4 · Checks | [Browser results](/workspace/reviews/phase-4/targeted-final.log) cover ten pairs, empty and single states, invalid and late data, evidence, keyboard, narrow width and Forward after replacement. The connected dossier suite checks all five role outlines and two-level Escape. |
+| M5 · Acceptance | [Design and motion audit](/workspace/reviews/phase-4/design-and-motion-audit.md) includes all 39 design checks and the other required rules. Code review repaired stale Forward activation, role reconciliation, missing list markers and source-link wrapping. [Cumulative verification](/workspace/reviews/phase-4/verified/report.json) records the technical gate. Owner review remains pending. |
+
+**27 November, Phase 4 and 5 readiness review at `a59810a`.** Phase 3 is accepted. This is a planning review. The following milestone details are recommendations pending the owner's review. Start from the [blueprint milestones](MARKETING_OS_BLUEPRINT_PLAN.md#milestones-for-every-phase), [comparison layout and PR story](DESIGN_AND_LAYOUT.md#7-visitor-facing-agent-comparison) and [scene controls](ANIMATION.md#5-scene-controls-and-comparison-behaviour).
+
+| Milestone | Phase 4 · Results | Phase 5 · PR & Policy |
+|---|---|---|
+| M1 | Decide whether the visitor compares different specialist tasks for one company or responses to an identical brief. The five shipped illustrative records support the first. Show one type-led frame using Branding and PR, with each actual brief and result. Proposed initial view is that visible example pair, independently replaceable in Results. | Map the approved example to the claim, source, reason for flagging, proposed wording and review requirement. The current PR example cites FTC guidance and requests human review. It contains no reviewer or decision. If a genuine case is required for the pilot, settle its evidence and permissions before art production. |
+| M2 | Build two labelled comparison positions, empty, single and paired states, and explicit remove/replace actions. A third choice replaces only the position the visitor selects. Use the established type, spacing and optional source disclosure. | Use Stageshow for two arrangements of the same three stills, for example an annotated claim with a margin note and a vertically ordered claim, evidence and result. Show both at desktop and narrow widths. The owner chooses on the stills before we build one. The sphere's pixel art is scoped to its artifacts. |
+| M3 | Bind each position to its saved example. Either opens the one shared static explanation. Keep the other selection visible or recoverable. A dossier opener returns to its exact artifact, a Results opener to its comparison control and pair, including on browser Back. | Put the chosen PR stills in that stage with readable text and a result poster. The other four roles keep their text explanation. Timed PR playback belongs to Phase 6. |
+| M4 | Verify all ten distinct pairs, rapid replacement during a pending load, missing and long data, narrow layout, keyboard, focus/scroll return and zero API writes or inference. A failed slot can retry independently. | Check source attribution and missing review data, asset failure, reduced motion, repeated open/close and cleanup. Measure cold first-open bytes and time against the same build with the stage closed. Record a budget from that evidence for Phase 6. |
+| M5 | Owner reviews the working comparison. Complete the design, motion, API and security checks and cumulative Phase 1–4 verification. | Owner reviews the implemented stills and fallback. Repeat the same gates through Phase 5 and hand the chosen frames and measurements to Phase 6. |
+
+The public [catalog](../frontend/src/lib/exampleCatalog.js) currently accepts illustrative examples and rejects incomplete source records. Handle an invalid public record as unavailable with retry. The [PR example](../frontend/public/examples/pr.json) supports a proposed wording change and a review flag. Showing who signed off requires a different record. Phase 10 owns the broader genuine-case and corpus work. The open owner choice is whether the illustrative mode serves these two phases or genuine comparable records need to come forward. The visual approvals above can use the existing references.
+
+**27 November owner decision.** Phase 3 is accepted at `a59810a`. Keep the
+current Orbital Sphere Wave. The pause-control observation remains recorded for
+later accessibility review. Phase 4 is at milestone 1 scope review. Read the
+[Phase 4 contract](MARKETING_OS_BLUEPRINT_PLAN.md#phase-4-completion-contract)
+and the [milestone table](MARKETING_OS_BLUEPRINT_PLAN.md#milestones-for-every-phase)
+before implementation. Review the layout and availability of comparable saved
+examples with the owner.
+
+**27 November verification.** Pulled `feat/frontend-overhaul` at `a59810a`,
+which contains `42fd4d4`. The complete automated gate passed with 426 backend
+tests, 91 frontend unit tests and 34 browser tests in each of Vite and compiled
+Flask. Lint and build passed. The extra browser check covered all 20 named
+artifacts, drawer resizing and read-only browsing. The Wave continued beyond
+five seconds without an accessible pause control. Phase 3 remains open for that
+finding and owner visual review. Dependency and security evidence is in the
+[verification report](/workspace/reviews/phase-3-antigravity/verification-a59810a/report.json).
+
+**26 November Anti Gravity handoff.** The owner is publishing the Phase 3
+candidate to `feat/frontend-overhaul`. The three main docs record the 20-item
+sphere and its dossier behavior. Pixel-art SVGs cover these artifacts only.
+The candidate’s technical gate and owner sign-off are open. The earlier
+verification applies to the previous revision. The owner will initiate the
+Phase 4 milestone discussion. Bring the open items in the
+[annotated critique](/workspace/reviews/phase-3-antigravity/critique.md#5-owner-clarification-and-later-phase-review-notes--26-november-2026)
+to that discussion and the matching later phases as review inputs.
+
+**25 November planning update.** Use the revised [design and UX checks](#required-rule-sets)
+and [security coverage](#browser-and-server-security-checks) at the next phase
+gate. Stageshow is available locally for Phase 5 M2 and Phase 6 M2/M4. Pretext’s
+trial is scoped to Phase 11 long chat threads. These are planning changes.
+The prior technical report and open owner motion review keep their recorded scope.
+
+**25 November branch checkpoint.** The owner requested one frontend commit. GitHub’s
+`feat/frontend-overhaul` now points to `bfe4e32` with the tested Lenis, gallery,
+dossier return and Vector Wordmark changes. Planning edits and Stageshow remain
+local. Resume with owner visual review of the homepage at this branch revision.
+
+**22 November interaction correction.** Baseline `5b6e304`. Reopen M2 for the supplied pointer-only hero shader, M3 for Lenis and free mouse rotation, and M4 for single activation and focus return. Use the [phase milestone contract](MARKETING_OS_BLUEPRINT_PLAN.md#phase-3-milestones), [design counterpart](DESIGN_AND_LAYOUT.md#phase-3-design-counterpart--revision-7-18-november), [motion counterpart](ANIMATION.md#phase-3-animation-counterpart--revision-7-18-november) and [clip study](WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island). Earlier results below are dated evidence.
+
+**24 November working-tree review.** M2 now uses the supplied shader on the product name. M3 has desktop Lenis, free mouse rotation and keyboard access to all 25 tiles. M4 restores both focus and document position on return to the initiating location. All five dossiers and the eight-width layout check are in the [interaction audit](/workspace/reviews/interaction-remediation/ui-audit.md). M5 uses the [Phase 1–3 regression report](/workspace/reviews/interaction-remediation/final-verification/report.json) and [desktop walkthrough](/workspace/reviews/interaction-remediation/walkthrough.mp4). Check the report’s technical status on resume. Owner motion review remains open.
+
 - **Phase and milestone:** Phase 3 implementation M1–M4 is complete at
   `cfb4db1` on `feat/frontend-overhaul`. The exact cumulative gate passed
   with 423 backend tests, 64 frontend units and 27 browser tests per mode.
@@ -432,10 +667,10 @@ Next-phase eligibility and why:
 - **Current design and interaction:** Type-led opening and visible Agents,
   Results and How it’s built links. Wordmark responds locally to the pointer.
   Spider Explore goes to the gallery. The quiet first scroll precedes a
-  sphere of 25 original work images. The local drag rotates the sphere and
+  sphere of 25 original work images. Desktop mouse movement rotates the sphere and
   independent tile activation brings the image forward and opens the saved
   dossier. The same five roles remain accessible without motion.
-  [Clip study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
+  [Clip study](WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
 - **Verification:** Ponytail baseline and code audits, React specialist review,
   Hallmark custom check and build-design comparisons are in the audit.
   The compiled gate found a two-worker seed race. The startup empty check and
@@ -464,7 +699,7 @@ Next-phase eligibility and why:
   Historical working notes and raw captures are in the private workspace
   archive at `/workspace/reviews/marketing-os-private/`.
 - **Resume:** Review the actual walkthrough for the quiet section glide,
-  drag, selected-image pull-forward, dossier, return and results release.
+  mouse movement with buttons released, selected-image pull-forward, dossier, return and results release.
   Resolve owner visual feedback in Phase 3 and repeat the affected checks.
   The existing four-phase explanation sequence and Phase 10 corpus replacement
   keep their assigned scopes.

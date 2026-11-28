@@ -2,7 +2,8 @@
 
 Updated: 18 November 2026 (Asia/Calcutta).
 Status: sitewide specification revised from the website study and supplied components.
-Phase 1/Phase 2 remain complete within their recorded scope; Phase 3 is OPEN. This is a plan,
+Phases 1 and 2 remain complete within their recorded scope. The owner accepted
+the Phase 3 implementation at `a59810a` on 27 November. This is a plan,
 not implementation or owner acceptance of unseen artwork.
 
 **Before phase work or resumption:** read [PHASE_EXECUTION_GUIDE.md](PHASE_EXECUTION_GUIDE.md),
@@ -21,7 +22,7 @@ Local working copy only: keep this file off GitHub unless the owner explicitly
 changes that instruction. No staging, commit, push or deployment is authorised.
 
 Read with [the blueprint](MARKETING_OS_BLUEPRINT_PLAN.md), [animation](ANIMATION.md)
-and the local [website study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md).
+and the local [website study](WEBSITE_REFERENCE_STUDY.md).
 The owner's decisions govern. Reference prompts describe other sites; they are
 not build instructions. Original Claude text remains verbatim in the
 historical archive.
@@ -59,8 +60,8 @@ references; their studio, botanical, voxel or photographic subjects do not.
 | Vector Wordmark | First-screen product name at the current scale. Pointer over the letters reveals local dots, guide lines, squares and coordinate numbers. Marketing Helper is a working name |
 | Visitor comparison | Choose two of all five agents side by side, then open one shared stage |
 | Role explanations | Five click-to-play 2D explanations, using a shared stage and static equivalents. PR & Policy first, with a risk checkpoint and separate human-review route |
-| Scroll and pointer | Same-page glides are a Phase 3 trial and a Phase 9 production task. Use bounded hover, pointer-only hero guides and a native scroll-linked orbit |
-| Public examples | Genuine saved responses; purpose → short brief → visual explanation → useful result; optional sources/rationale; engineering separate |
+| Scroll and pointer | Same-page glides are a Phase 3 trial and a Phase 9 production task. Use bounded hover, pointer-only hero guides and a mouse-follow sphere in normal page flow |
+| Public examples | Phase 3 ships clearly labelled illustrative examples. Future genuine cases need verified attribution. Use purpose → short brief → visual explanation → useful result; optional sources/rationale; engineering separate |
 | Surface/detail | Reuse the existing Phase 3 dithering across the website. Keep reading surfaces crisp and use the pixel loader inside a genuinely loading stage |
 | Delivery | Desktop first; preserve existing narrow-screen/reduced-motion safety. Bespoke mobile design is Phase 12. Owner can review a checkout locally in Anti Gravity |
 
@@ -232,14 +233,14 @@ Local research snapshots: `/workspace/reviews/css-technique-research/`.
 Use semantic React content and controls, spatial DOM/CSS cards, original
 prepared artwork and Canvas2D where it earns its place. The current Vector and
 Spider direction uses local pointer decoration. Set aside animated SVG, a
-separate slider, WebGL shaders, physics and live 3D. Detailed ownership is in
+separate slider, general-purpose WebGL scenes, physics and live 3D. The supplied Wordmark shader is local to the first-screen name. Detailed ownership is in
 animation §8 and blueprint §10.
 
 ### Composition and section boundaries
 
 Read the page as opening → quiet introduction → orbit → clicked dossier →
 normal-flow workflow/results → compact cases → closing. Use our own original
-composition while drawing on [Strata's source study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#2-strata-studio)
+composition while drawing on [Strata's source study](WEBSITE_REFERENCE_STUDY.md#2-strata-studio)
 for separate scroll sections, readable text hierarchy and depth.
 
 - **Opening composition.** Keep the name at the current hero scale. Use a
@@ -361,9 +362,24 @@ Agents, Results and How it’s built. The owner rejected the displayed wheel
 treatment and supplied Orbit Sphere for the gallery form and Moss Island
 for visual depth. Three-dimensional tile placement is the M3 prototype
 direction. Try original work images associated with stable agent identities.
-[Clip study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
+[Clip study](WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
 
-The integrated candidate carries the accepted opening into a quiet
+**Anti Gravity candidate, 26 November.** The Orbital Sphere uses four named
+artifacts per specialist, for 20 tiles total. The candidate’s 80 × 60 pixel-art
+SVGs, front and rear states, ink shadow and yellow emphasis are scoped to the
+sphere and the same artifacts in its dossier. Each other section and later
+phase has its own artwork review. Keep titles and selected state in readable
+controls, including when imagery is unavailable.
+
+The candidate uses a non-modal right-side drawer on desktop so the sphere and
+all five role controls remain available. At narrow widths it uses a modal.
+Review the sticky toolbar, compact item stepper, four named artifact buttons
+and readable brief and result at both widths. Keep these details at candidate
+scope until visual review. The existing approved paper and sitewide dither
+apply as recorded in the current design rules.
+[Annotated Anti Gravity handoff](/workspace/reviews/phase-3-antigravity/critique.md#5-owner-clarification-and-later-phase-review-notes--26-november-2026)
+
+The earlier integrated candidate carries the accepted opening into a quiet
 intro and a 25-image shell. The dossier opens from a tile or the named
 five-role controls. Its result and evidence stay in readable DOM text.
 See the audited 39 original checks and checked wide/narrow layouts.
@@ -371,11 +387,11 @@ See the audited 39 original checks and checked wide/narrow layouts.
 
 | Shared IDs | What to demonstrate in design | Evidence for review |
 |---|---|---|
-| P3-01/P3-02/P3-07 | Opening and quiet intro have distinct space and trial a reversible glide. Gallery is third, with five contemporary role artifacts and a normal results exit | Compare the rendered handoffs and check five focal poses, one clicked dossier and the gallery exit |
+| P3-01/P3-02/P3-07 | Opening and intro have distinct space and a reversible glide. Gallery is third, with five roles and four named artifacts per role | Check item labels, reachable front tiles, dossier correspondence and the normal Results exit |
 | P3-03/P3-04 | Open console leads, Spider Explore remains usable, and the wordmark is the original-scale first-screen name with pointer-local guides | Actual pointer and keyboard behavior, crisp text, rest/near-letter/exit frames and contrast checks |
 | P3-05 | Existing Phase 3 dither appearance carries across the website | Samples of opening, intro, gallery, results and closing. Check text, focus and evidence edges |
 | P3-06 | In-stage real pending, readable failure and retry, normal navigation | Slow/failure/ready observations and cached replay |
-| P3-08–P3-11 | Scroll focus, clicked information and separate How it works; coherent spacing/tokens; short case previews; retain the selected visible top links and scoped hover treatment | Clear hierarchy, stable targets, keyboard/tap, result/source binding and readable long/missing values |
+| P3-08–P3-11 | Selected artifact, role dossier and separate How it works. Review drawer and narrow modal, the toolbar and named buttons. Keep visible top links and the Results boundary | Check unobscured targets on desktop, modal focus and readability on narrow screens, clear artifact names and readable long or missing values |
 | P3-12–P3-15 | Static text and controls, reduced motion, failure and resource bounds, read-only results | Actual failure, preference and network tests |
 | P3-16–P3-18 | Current full product gate, completeness audit, code review and owner acceptance | Technical results and owner review of the actual revision |
 | U01–U20/S01–S19 | Apply all 39 original checks to affected screens | Per-item evidence in the blueprint; historical results stay distinct |
@@ -396,9 +412,7 @@ connect to outlined squares, and coordinate numbers appear in those squares.
 The marks follow the pointer within the wordmark region and settle to crisp
 resting type on exit. Keep the effect local to the name. Page scroll advances
 the document into the quiet intro. Use the supplied Originkit source as the
-behavior reference and retain semantic text, palette adaptation, responsive
-sizing, reduced-motion/failure fallback and lifecycle cleanup. Implement the
-local overlay with CSS or Canvas2D under the current renderer choice.
+implementation. Retain its glyph contours, square construction marks and numeric labels, adapt ink to the established light paper and size to the existing heading. At rest, on exit, with reduced motion or lost graphics, show the semantic heading with the same footprint. The supplied shader belongs only to the name.
 
 **Spider Button.** Explore the agents is the secondary opening action. The
 source uses a WebGL pill and a Canvas2D decoration. Use the existing bounded
@@ -413,7 +427,7 @@ header and keep **Open console** visible. The M1 storyboard established
 the direct-link choice. Use stable targets, a short hover underline, visible
 focus and resting labels across the header, Spider and agent cards. Phase 9
 carries that header through the finished page and verifies link and focus
-destinations. [Navigation and hover research](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+destinations. [Navigation and hover research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
 
 The closing follows Strata's functional hierarchy in our own layout: **Bring
 a brief**, a real console action, an oversized dot-matrix rendering of our
@@ -450,6 +464,13 @@ Desktop review comes first; preserve baseline mobile usability without requiring
 new bespoke mobile stills before the desktop prototype.
 
 ## 7. Visitor-facing agent comparison
+
+The Phase 4 candidate uses two aligned reading columns in Results, each led by
+its own specialist selector. The recommendation has larger type than its brief.
+Use the existing paper, ink and dither, with yellow for a real review flag or
+control feedback. The same reading order stacks at narrow widths. The default
+Branding and PR & Policy briefs are different illustrative tasks for one company.
+Sources remain optional to open and both positions stay independently editable.
 
 Choose two agents from the same five-role discovery; do not build a second
 unrelated directory or a fictional intelligence leaderboard. Spatial position,
@@ -497,6 +518,13 @@ bindings. Review a start, a checkpoint and a result, along with missing data
 and asset failure. Phase 6 adds the timed sequence. Phase 7 reviews each
 distinct component and role outcome before scaling. The shared stage, controls
 and dithered art family carry across comparison and exploration.
+
+The owner selected **Claim markup** for Phase 5. It highlights the exact
+zero-waste phrase beside the guiding evidence. The revised wording and human
+review stay in distinct regions below. At stage widths of 640 px and below,
+including the desktop dossier, they stack in reading order. The poster uses the
+existing paper and dither, and labels the review flag in text.
+[Desktop and compact frame review](/workspace/reviews/phase-5/phase-5-layouts.html)
 
 ## 9. Background research — all 22 inputs retained
 
@@ -599,33 +627,33 @@ Use these items when defining and building each evolving phase, then audit every
 - [ ] U06 Show the actual product and attributable results.
 - [ ] U07 Enlarge/emphasize the main feature rather than making every element loud.
 - [ ] U08 Group related information with spacing.
-- [ ] U09 Make the headline specific to the actual system and use case.
-- [ ] U10 Emphasize the primary action; keep alternatives visibly secondary.
-- [ ] U11 Give the accent colour a defined role.
-- [ ] U12 Keep icon family, stroke, size, meaning and optical weight beside labels consistent; see C05 in §5.
-- [ ] U13 Remove unnecessary embellishments.
+- [ ] U09 Make the headline specific to the actual system and use case. Replace vague hero copy such as “quiet system,” “quiet agents,” or “quietly become the hero” with the task, outcome or evidence the visitor can inspect.
+- [ ] U10 Emphasize one primary action using visual contrast. Give the selected result a clear distinction where selection matters.
+- [ ] U11 Give the accent colour a defined role. A coloured side border needs a meaningful state or grouping and a readable label if it communicates status.
+- [ ] U12 Keep icon family, stroke, size, meaning and optical weight beside labels consistent. Reserve arrows for meaningful direction or destinations and omit sparkles used only as an AI badge. See C05 in §5.
+- [ ] U13 Remove unnecessary embellishments such as a blurry hero halo that contributes no focus, contrast or depth. Preserve the approved paper and dither treatment and inspect shimmer and readability in motion.
 - [ ] U14 Check nested rounded geometry using outer radius minus full applicable inset, including border/padding (C01 in §5); otherwise record N/A for square corners.
 - [ ] U15 Verify text contrast and focus visibility in actual states.
 - [ ] U16 Wrap headings correctly across widths and zoom levels.
 - [ ] U17 Check optical alignment as well as numerical alignment.
 - [ ] U18 Clarify the original “Tabular notes”; if tabular numerals were intended, apply them to changing/aligned metrics.
-- [ ] U19 Provide real loading, error, empty, and retry states.
+- [ ] U19 Provide real loading, error, empty, and retry states. Use descriptive status text and meaningful icons. Green status dots are excluded, including static or pulsing dots. Keep the stage-local pixel treatment for genuine waiting, with a readable still state.
 - [ ] U20 Animate useful feedback for actual interactions and results.
 
 ### B. All 19 supplied AI-design-slop indicators
 
 The original heading said 20, but its list contains 19 entries. Preserve those entries rather than invent a twentieth.
 
-- [ ] S01 No filler tags and pills.
+- [ ] S01 No filler tags and pills, including ornamental pills above the main headline.
 - [ ] S02 No excessive italicized words.
 - [ ] S03 No trend-led adoption of Instrument Serif.
 - [ ] S04 No cramped/excessive negative kerning.
 - [ ] S05 No unnecessarily detailed UI in the primary view.
-- [ ] S06 No excessive dividers.
+- [ ] S06 No excessive dividers or decorative middle dots between labels. Use spacing and clear grouping for distinct pieces of information.
 - [ ] S07 No uncontrolled colour shades and opacities.
-- [ ] S08 No unnecessary bordered containers nested around every block.
+- [ ] S08 No unnecessary bordered containers nested around every block. Repeated icon cards need distinct useful content or a genuine comparison.
 - [ ] S09 No overloaded diagrams; reveal technical detail intentionally.
-- [ ] S10 No verbose, redundant copy.
+- [ ] S10 No verbose, redundant copy or chains of clipped slogans. Replace vague “real” claims with attributable evidence. Short functional labels remain useful.
 - [ ] S11 No fake code breadcrumbs or terminal paths.
 - [ ] S12 No purposeless section numbering; explain retained agent identifiers/navigation.
 - [ ] S13 No redundant eyebrows.
@@ -689,7 +717,7 @@ public evidence. Separate company facts, submitted brief, agent output and human
 review. Show the company, a decision-led headline and one or two short lines
 of recommendation. Provide one clear link to the profile, brief, result,
 evidence and limits. Use the real company profile and brief to provide audience,
-constraints and goals, including for Events. [Case writing research](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) Replace the old
+constraints and goals, including for Events. [Case writing research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) Replace the old
 case-specific source corpus and verify any changes with a tested
 migration. Preserve historical captures and recapture the five genuine examples
 from the validated company profile and researched evidence. The visual review
@@ -722,7 +750,7 @@ with Phase 2 provenance. Bring the data work forward if a pilot depends on it.
 
 ### Current sitewide revision — 18 November
 
-The [website study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md) is integrated
+The [website study](WEBSITE_REFERENCE_STUDY.md) is integrated
 throughout these 16 sections and the blueprint/animation specifications.
 Freeland is a supplied settings/Q&A report, Strata includes supplied excerpts,
 Antimatter is a lower-confidence description. None was independently verified
@@ -801,6 +829,25 @@ Apply the following to the comparison feature and console:
 | Jakob's law | Preserve familiar comparison selection, tabs, close/back behaviour, and standard form controls around the new 3D scenes | Keyboard/focus and browser-history journeys behave predictably; no bespoke gesture is required for an essential action |
 | Frequency of use | Keep likely repeat actions such as changing an agent, replaying, and submitting a console task convenient | Observe representative tasks before asserting which actions are frequent; no telemetry collection is authorized merely by this principle |
 
+Apply **recognition over recall** and proximity in Phase 4 by keeping both agent
+names and their selected states visible through replacement, disclosure and
+return. Use spacing, matching visual treatment and a shared region where an
+actual relationship needs to be shown. Use progressive disclosure to place
+optional sources behind a labelled control and keep the recommendation visible.
+Review the first-use task and final result together for the aesthetic usability
+effect, paradox of the active user and peak-end rule. A visitor should be able
+to start exploration without a separate tutorial and find the next action or
+return path from the result.
+
+Apply **Tesler’s law** in comparison and the console by handling mechanical
+work such as keeping the selected pair in context while leaving strategy and
+human review decisions to the operator. Apply the **default effect** by making
+preview and browsing read-only. Generation and approval each need a deliberate
+action. Treat serial position and Pareto as research heuristics. Use resumable
+state or progress when a real unfinished or multistep task calls for it.
+Parkinson’s law stays a planning observation. The execution guide applies
+[Occam’s razor through Ponytail](PHASE_EXECUTION_GUIDE.md#5-choose-and-load-skills-deliberately).
+
 Scene staging, pose planning, readable solid forms, and overall appeal belong to the role explanations; do not turn them into extra UI chrome. Squash/stretch, windup, secondary movement, and exaggerated feedback remain selective techniques. Any approval/success display must follow actual server state.
 
 Review these criteria alongside U01–U20 and S01–S19 at phase boundaries. Add new findings and decisions to the log rather than silently labelling these research recommendations as owner-approved implementation.
@@ -826,8 +873,19 @@ CSS spatial cards too, not only mesh count. Review these in Phase 3–Phase 11, 
 | Renaissance, dark gradients, leaves/voxels, fake agency content | Rejected or unselected reference identities | Do not quietly bring them into any later phase |
 | Stacked deck | Retain useful selection/continuity/history; supersede stack-only path with confirmed clockwise circular/spiral discovery | Phase 3, then Phase 8/Phase 9 integration |
 | Prepared art | Adopt as a production option to craft depth, not a substitute for actual data/controls | Original art briefs, asset ownership, readable DOM and static failure states |
-| Live 3D | Set aside with WebGL shaders, physics and dedicated SVG animation. Keep CSS depth for the orbit and use 2D for role explanations | Review the renderer choice and faithful static equivalents in Phases 3, 5–7 and 12 |
+| Live 3D | Set aside scene-wide shaders, physics and dedicated SVG animation. The hero name has one scoped shader. Keep CSS depth for the orbit and use 2D for role explanations | Review the renderer choice and faithful static equivalents in Phases 3, 5–7 and 12 |
 | Spider / Vector | Spider on Explore; Vector responds to the pointer on the current-size first-screen name | Verify both rendered interactions, fallback, lifecycle and focus |
+
+Use [Stageshow](PHASE_EXECUTION_GUIDE.md#5-choose-and-load-skills-deliberately)
+to frame the Phase 5 PR & Policy stills and the Phase 6 explanatory replay
+with original product UI and copy. Keep one focal action per illustration.
+Show a legible result and field attribution at the narrow width and in the
+reduced-motion poster. See the [tool study](WEBSITE_REFERENCE_STUDY.md#illustration-and-rendering-tools).
+
+Phase 11 compares [Pretext](MARKETING_OS_BLUEPRINT_PLAN.md#phase-11-completion-contract)
+with the existing DOM layout for long chat threads. Preserve browser-rendered
+message text, wrapping, copy/select and keyboard access. Reuse the native layout
+if an estimated-height viewport does not improve the measured experience.
 
 Exact texture, card art, timing and composition are concrete review work, not
 permission to reopen the entire colour/story discussion. The next implementation

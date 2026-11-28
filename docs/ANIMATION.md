@@ -20,7 +20,7 @@ Local working copy only: no staging, commit, push or deployment without a new
 owner instruction. These edits change no app, capture, dependency or environment.
 
 Read with [the blueprint](MARKETING_OS_BLUEPRINT_PLAN.md), [design/layout](DESIGN_AND_LAYOUT.md)
-and the local [website study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md).
+and the local [website study](WEBSITE_REFERENCE_STUDY.md).
 Original Claude text stays verbatim in the
 historical archive.
 
@@ -72,7 +72,7 @@ of unsupported automation or a timestamped replay of actual inference.
 | Dithering and pixel loaders | Reuse the existing Phase 3 dither throughout the website. Pixel feedback belongs inside a genuinely pending stage |
 | Stop holds, reverse reverses | Main proposed direct-progress contract; no inherited automatic drift |
 | Literal book/hinged cover, static generic machine boxes | Rejected candidates; not accepted art or fallback style |
-| Global pinning, universal WebGL, five simultaneous/autoplay machines | Use local scroll progress and at most one explicit playback. Set aside WebGL shaders, live 3D, physics, animated SVG and a separate slider |
+| Global pinning, universal WebGL, five simultaneous/autoplay machines | Use local scroll progress and at most one explicit playback. Keep the supplied local Wordmark shader. Set aside scene-wide WebGL, live 3D, physics, animated SVG and a separate slider |
 | Visitor camera rotation, second theme, copied botanical/voxel identities | Set aside under the current scope |
 
 Current component/scene/rendering packages do not establish implementation.
@@ -135,7 +135,22 @@ real asset readiness, readable fallback and startup cost. Use tightly
 scoped DOM/CSS transitions. Canvas2D can support decoration if it earns its
 cost. Keep the earlier physical scenes as historical design exploration.
 
+The chosen Phase 5 Claim markup poster opens via **How it works** from Results
+or the PR dossier. Pending and unavailable data keep the generic PR steps
+visible, with a real loading status or a retry action. Leaving or changing the
+stage prevents a late response from reopening it. The static layout is the
+reduced-motion view. The Phase 4 close and Back behavior supplies the return
+path. Phase 6 assigns an elapsed-time clock to the review frames.
+
 ## 5. Scene controls and comparison behaviour
+
+Phase 4 opens one static explanation via **How it works** from a selected Results
+position or the dossier. The inline region keeps the originating surface usable.
+Opening focuses the explanation heading. Close, Escape and Back return to the
+opening control and reading position. Changing a specialist invalidates its
+previous explanation and any pending example response. Only the selected result
+gets a short translation on replacement, with a static reduced-motion path.
+Phase 5 supplies the PR stills and Phase 6 owns timed playback.
 
 - Scroll focuses a card. Clicking the card opens information, brief, result
   and sources. The opened dossier has a separate How it works action. That
@@ -250,22 +265,21 @@ not authorise the main dossier selection to keep changing.
 | Layer | Proposed owner | Boundaries / implementation checks |
 |---|---|---|
 | Document/nav/text/results/forms | React DOM, CSS and native browser behaviour | Readable without graphics/init, no essential text inside a texture |
-| Scroll transport | Native scroll and section-relative progress | Keep one progress owner. Compare short glides while preserving wheel, trackpad, keyboard and reduced-motion behavior |
-| Agent gallery | Native section progress and DOM/CSS depth | Five focal beats; scroll focus, explicit dossier and playback have separate owners |
-| Wordmark | Local pointer-driven CSS or Canvas2D overlay | Guides near actual hero letters, semantic rest state, settle on exit; no scroll binding |
+| Scroll transport | Lenis smooths wheel input on the desktop homepage using document scroll. Section progress reads that position. | Reverse interrupts travel. Anchors, Back, keyboard, touch, dialogs, reduced motion and the console retain native behavior. Check route and preference cleanup. |
+| Agent gallery | Section visibility from document scroll, tile poses from local pointer movement | No-button mouse travel turns the sphere; horizontal touch drag can rotate, vertical touch pans the page. A deliberate single activation selects a stable tile. |
+| Wordmark | Supplied Originkit wordmark shader with a semantic HTML heading | Guides near actual hero letters, semantic rest state, settle on exit; no scroll binding |
 | Spider CTA | Native link and bounded CSS or Canvas2D decoration | Stable target, visible focus, reduced motion and usable fallback |
 | Navigation and general hover | Shared DOM control, CSS/Motion with one property owner | Visual feedback stays local. Any expansion has click/keyboard/tap and Escape recovery |
 | Dossier/compare/viewer | React state with bounded CSS/Motion transitions | Stable selected ID and latest intent wins |
 | Role explanations | React DOM/CSS, prepared layers, optional Canvas2D ornament | One active playback, useful static equivalent, real readiness, cancel and clean up |
 | Text and engineering | Semantic DOM and short feedback/reveals where they clarify state | Copy stays readable before animation and on failure |
 
-The supplied Originkit sources use richer graphics. The current plan adapts
-their behavior within DOM, CSS and Canvas2D. Animated SVG, WebGL shaders,
+Use the supplied Originkit shader on the product name, with its no-pointer sweep disabled. The Spider uses bounded Canvas2D. Site-wide shader scenes, animated SVG,
 physics and live 3D animation are out of scope. Keep per-effect ownership of
 timers, listeners, observers and frames. Stop unnecessary work offscreen or
 when playback ends, and verify cancellation and resource cleanup after
 switch/unmount. Prepared assets and animation startup failures retain the
-readable state. [Implementation references](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+readable state. [Implementation references](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
 
 ## 9. Connected page choreography and spatial geometry
 
@@ -331,9 +345,17 @@ The previous [motion recording](/workspace/reviews/phase-3-connected/scroll-revi
 and [audit](/workspace/reviews/phase-3-connected/ponytail-candidate-audit.md)
 show earlier trials. Assess new evidence against this revision.
 
+**Anti Gravity candidate, 26 November.** The handoff reports 20 tiles with
+steady inner hover, continuous edge rotation, desktop drag and touch swipe.
+Tile activation and named controls select a stable item. Decode is a local
+artifact-caption trial. Keep the title available to assistive technology and
+show the final caption immediately with reduced motion. The SVG treatment
+applies to the Orbital Sphere artifacts and their dossier views.
+[Annotated Anti Gravity handoff](/workspace/reviews/phase-3-antigravity/critique.md#5-owner-clarification-and-later-phase-review-notes--26-november-2026)
+
 | Shared IDs | Required motion and behavior | What to observe |
 |---|---|---|
-| P3-01/P3-07/P3-09 | Product opening and quiet first scroll precede the orbit; measured entry and exit for the new spherical tile trial and a separate pointer rotation clock | Compare native handoffs, then verify first-scroll hold and reverse, five reachable roles, tile pull-forward, rapid input and results release |
+| P3-01/P3-07/P3-09 | The opening and first-scroll intro precede the orbit. Document progress and local orbit input have separate owners | Verify first-scroll hold and reverse, all 20 reachable tiles, stable aiming, rapid input and Results release |
 | P3-02/P3-05 | Contemporary role artifact set and the same Phase 3 dithering throughout | Legible layers in motion, no interfering grain or loss of result contrast |
 | P3-03/P3-04 | Stable primary Open console and secondary Spider Explore; first-screen wordmark reacts to nearby pointer | Real pointer trace between letters, number/square formation, exit, independent page scroll, keyboard and stable fallback |
 | P3-06 | Pixel pending tied to actual stage load | Slow, ready, failure, retry and cached asset sequences |
@@ -347,8 +369,8 @@ show earlier trials. Assess new evidence against this revision.
 |---|---|---|
 | Opening | Semantic name and copy at rest. Pointer through the name traces dotted contours, connecting guides, outlined squares and coordinates around adjacent letters | Marks settle when the pointer leaves. The current-scale name stays crisp; scroll moves the opening normally out of view |
 | Quiet introduction | First scroll reaches the short primary statement and subdued support in normal flow | Both lines can be read before the orbit starts |
-| Spherical discovery trial | Bounded scroll progress reveals and releases the image sphere. Local pointer movement rotates the image tiles in depth | Scroll stops and retraces the handoff. A foreground tile leaves the dossier closed until activation. |
-| Tile activation | A stable tile represents one role. Activation brings that image forward and opens the dossier with the role, brief, result and optional evidence | Information remains readable. Close/back returns to the original tile and previous gallery position. |
+| Spherical discovery trial | Document scroll reveals and releases the image sphere. Local hover and drag rotate the tiles. The idle Wave is under review. | Scroll holds and retraces the handoff. Dossier selection changes on explicit activation. |
+| Tile activation | A stable artifact ID identifies the role and corresponding image. Activation opens the desktop drawer or narrow modal with the role, brief, result and optional evidence. | Named buttons and the stepper browse artifacts. Close or Back restores focus and the prior context. |
 | How it works | A separate user action runs the role's distinct explanation using a playback clock | Stop on a useful final pose. Provide pause, replay and close plus static explanation. Phase 5/6 PR pilot, then Phase 7A–D |
 | Results and close | The gallery releases into ordinary document scroll. Later phases add a changing workflow panel, featured result reveal, short case rows and dot-matrix footer | Case detail opens intentionally. Closing console action remains usable without its decorative visual |
 
@@ -381,14 +403,20 @@ keyboard navigation, tap and reduced motion. The current M1 wheel pose
 was rejected. The supplied Orbit Sphere clip is the reference for local
 rotation and selected-image pull-forward. The proposed M3 split uses scroll
 for entering and leaving the stage, pointer input for rotation and explicit
-activation for selection. Exact input mechanics await a prototype.
-The integrated candidate uses normal document flow with one structural
-scroll-glide treatment. Local drag controls rotation. Explicit activation
-pulls forward the selected image and opens the matching dossier. Closing
-returns focus to the opener. The static explanation handoff remains separate
-from the later agent-scene playback.
-[Clip study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
-· [Candidate motion](/workspace/reviews/phase-3-final/walkthrough.mp4) [Source comparisons](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+activation for selection. Review steady hover inside the sphere, rotation at
+the edges, smooth re-entry and deliberate drag with click suppression. On
+touch, horizontal input rotates where the gallery supports it and vertical
+input keeps normal page scrolling.
+
+The desktop homepage uses Lenis with one document scroll position. The
+non-modal drawer keeps desktop page and gallery interaction available. Its
+toolbar stays visible during internal scrolling. Check that switching items
+preserves one-step Back, a rapid reopen cancels the close transition and
+Escape or Close returns focus appropriately. Recheck focus and scroll across
+the desktop-to-modal breakpoint. The static explanation handoff stays distinct
+from later agent-scene playback.
+[Clip study](WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
+· [Candidate motion](/workspace/reviews/phase-3-final/walkthrough.mp4) [Source comparisons](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
 
 ### Geometry and selection contract
 
@@ -407,10 +435,7 @@ justify another orientation. Avoid projection singularities, excessive rear
 shade and ambiguous overlapping hit areas. Prove each agent has a usable focal
 state; do not copy Strata's eight-image 0.75-turn counter as five-agent coverage.
 
-Track a focused agent from scroll progress, then bind an opened dossier only
-to the stable agentId/exampleId of the clicked card. Use active bands and
-tie-breaks to keep focal arrival stable. Direct selection synchronizes scroll
-and opens the intended dossier. Comparison pair and How it works playback
+Document scroll controls stage entry and release. Pointer rotation changes projected tile depth. Neither gesture selects an agent. Bind a clicked tile or named role control to its stable agent and example IDs. Direct selection opens the intended dossier. Comparison pair and How it works playback
 remain separate; obsolete callbacks may not change the opened or playing role.
 Keep focused controls visible.
 
@@ -418,6 +443,13 @@ Stop holds; reverse retraces. No independent idle contribution on the main path.
 Another selection, wheel/trackpad input, navigation or back interrupts ongoing
 programmatic travel: latest intent wins, no queued services-style wipes. Bounded
 local UI feedback can finish independently without changing selected identity.
+
+**Wave.** The owner accepted the current idle orbit and swell at `a59810a` on
+27 November. The observed pause-control finding is deferred. The Wave yields
+to hover, drag, focus, an open dossier, hidden or offscreen states and reduced
+motion. Verify the pointer takes over without a jump and selection remains
+stable. If retained as continuous motion beside content, check the visitor’s
+ability to pause it under WCAG 2.2.2. Page scroll still holds and reverses.
 
 The secondary Explore CTA takes a direct focus-aware path into the gallery.
 Primary Open console goes to the product. Both paths support native input. No scroll/selection/replay causes inference, approval or memory writes.
@@ -509,7 +541,7 @@ cumulatively. These replace the earlier scene-only checklist without reducing
 its functional requirements.
 
 - [ ] A01 The site has a coherent motion/art identity from arrival through console.
-- [ ] A02 The opening, quiet first scroll, spherical gallery, explicitly opened dossier and results exit are visible in actual motion. Test the chosen same-page glide forward and in reverse.
+- [ ] A02 The opening, first-scroll introduction, spherical gallery, explicitly opened dossier and results exit are visible in actual motion. Test the glide forward and in reverse. Essential text and controls remain available on arrival, direct entry and reduced motion without waiting for a scroll fade.
 - [ ] A03 The image sphere has readable depth and overlap. All five roles have direct access.
 - [ ] A04 Stable agent/example ID coordinates art, labels, brief, result and controls.
 - [ ] A05 Stop holds and reverse retraces the main scroll timeline.
@@ -518,7 +550,7 @@ its functional requirements.
 - [ ] A08 Spider/Vector have palette, size, semantics and fallback. Pointer recreates local Vector guides and coordinates at the current hero name scale; normal scroll leaves the effect behind.
 - [ ] A09 Compare pair, active stage and playback are distinct; return restores context.
 - [ ] A10 Card click opens information. Separate How it works plays the distinct explanation for that role with truthful poses and a useful result.
-- [ ] A11 Observed events, model output and illustrative motion remain distinct.
+- [ ] A11 Observed events, model output and illustrative motion remain distinct. Authored cursors and scene playback are local and read-only. For the PR replay, inspect desktop and narrow recordings and the final-result poster.
 - [ ] A12 Prepared art, CSS card depth, local 2D graphics and functioning DOM controls are identified correctly.
 - [ ] A13 Scene play/pause/replay/close and selected final frame are deterministic.
 - [ ] A14 Close/load/switch/unmount invalidate old callbacks and restore useful focus.
@@ -543,7 +575,7 @@ its functional requirements.
 | Keep the existing stack/opening unless polish suffices | Clockwise circular/spiral is the latest selection; replace rejected book/boxes |
 | Explore as primary CTA | Open console primary, Spider Explore secondary and direct to the gallery |
 | Wordmark as oversized scroll effect or CSS tilt trial | Current-scale first-screen name. Local pointer dots, lines, squares and coordinates. Final name and rendered fidelity open |
-| Full page must be WebGL/pinned | Semantic page, local scroll ranges and selective 2D effects; WebGL and global pinning are set aside |
+| Full page must be WebGL/pinned | Semantic page, local scroll ranges and selective 2D effects. Only the first-screen wordmark uses its supplied shader |
 | Foreground counter equals selection | Real five-agent state, direct access and cancellation are our implementation responsibility |
 | Prepared visuals prove a live UI/3D simulation | They supply art detail; actual controls, results and geometry are separate |
 | Need another general website before action | Existing Freeland/Strata/Antimatter references suffice; review real art/prototype next |
@@ -624,7 +656,7 @@ model calls, fake stage timings or stripping away the wanted expressive motion.
 | Phase 1/Phase 2 retained | Preserve strict validation, real request/review state, immutable captures and read-only adapters; new visual work reruns their contracts |
 | Phase 3 | Wordmark pointer tracking, quiet first scroll, five distinct orbit arrivals, opened dossier and How it works handoff, normal-flow gallery exit |
 | Phase 4 | Pair selection, visible comparison data, stable targets, shared-stage handoff and cancellation without inference |
-| Phase 5/Phase 6 | Role-specific 2D states, readable field bindings, actual fallback and budget, then timed PR playback |
+| Phase 5/Phase 6 | Use Stageshow’s framing method for original PR stills and its rehearsal method for the timed replay. Verify clear causal beats, readable bindings, reduced-motion poster, cancellation and budget. |
 | Phase 7A–D | Independent specialist art/story and exact bindings, no generic cloned machine or unverified capability |
 | Phase 8/Phase 9 | Return to the same agent and page position, scene cancellation, gallery exit, workflow/result reveals, short case previews and a separate dotted footer |
 | Phase 10/Phase 11 | Readable engineering evidence and familiar console/form feedback, no fake telemetry or delayed routine actions |
@@ -642,11 +674,17 @@ not visually accepted; passing tests is not a replacement for actual motion revi
 |---|---|---|
 | Graphite | Earlier plain and graphite samples provide a comparison for sitewide reuse of the existing dither | Check compositing and contrast at moving depth |
 | Dithering | Apply the existing Phase 3 dither across all website sections, including closing surfaces, with a static visual layer | Check shimmer, layered grain and sharp text/evidence/control contrast in normal and reduced motion |
-| Pixel loader | Real pending scene/component asset or API work only | Native text/status and failure/retry; no fabricated percent, timer hold or hidden response |
+| Pixel loader | Real pending scene/component asset or API work only. Use readable status text and the stage-local pixel treatment. Exclude green dots, pulsing or static. | Check pending, ready, failure, retry and reduced motion without a fabricated percent or fixed hold. |
 | Replay | Already saved/loaded example, deterministic local playback | No artificial capture/progress delay or provider calls |
 | Prepared images | Original optimized art with intrinsic dimensions/decoding and useful fallback | Do not bake essential result/interactive controls into false live UI |
 | Live graphics | Local Canvas2D ornament only when useful; keep explanations readable in DOM | Measure startup, DPR where applicable and cleanup |
 | Masks/blur/blend | Optional purposeful transition/art treatment | Keep final text sharp, focus unobscured, palette and no-effect equivalent |
+
+Phase 11’s [Pretext trial](MARKETING_OS_BLUEPRINT_PLAN.md#phase-11-completion-contract)
+can use estimated message heights to preserve the current viewport when a long
+thread opens, resizes or changes font. Keep scroll position stable while someone
+reads earlier messages. Advance to the latest turn when the reader is following
+the end. Phase 12 reviews this behavior across device widths and zoom if adopted.
 
 Strata's 0.6s timer, 0.1s hold and 0.5s loader exit are observations of a decorative
 intro, not measured download progress or adopted Marketing OS timing. Freeland's

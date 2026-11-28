@@ -899,3 +899,13 @@ be the most useful follow-up if freely available, especially for the
 pointer-to-rotation mapping and selection transition. Phase 3 owns the
 sphere prototype. Phase 8 inherits explicit agent selection and focus
 return. Phase 9 carries purposeful depth through the accepted transitions.
+
+<a id="illustration-and-rendering-tools"></a>
+## 6. Illustration and rendering tools
+
+| Source | Decision for Marketing OS | Evidence before adding application code |
+|---|---|---|
+| [Stageshow](https://github.com/benjitaylor/skills/tree/299140fafd08df55a9c234e610c3f64af3f45531/stageshow) | Local skill for the Phase 5 PR & Policy storyboard and Phase 6 playback review. Borrow framing, one causal action and a readable payoff poster. Use our components, tokens and case evidence. | Compare desktop and narrow stills, record playback and verify a useful reduced-motion poster. Keep the authored cursor and the real application controls independent. The skill and its references are available locally. |
+| [Pretext](https://github.com/chenglou/pretext) | Phase 11 M3 trial for multiline height estimation in long saved chat threads. Phase 12 verifies the chosen path across devices. | Compare estimated heights and scroll anchoring against the native DOM baseline. Measure layout time, visible jumps and console bundle cost. Check font readiness, zoom and accessible text. Production adoption follows the comparison. |
+| [Spark](https://github.com/sparkjsdev/spark) | Retain as a future candidate for a specific captured 3D object or environment. It renders Gaussian splats through Three.js. | An approved feature needs actual splat assets, an alternative image or DOM path and a measured device budget before introducing a new renderer. The current gallery has a CSS image projection. |
+| [Canvas UI](https://github.com/DavidHDev/canvas-ui) | Visual reference only. Use its examples to study composition and feedback. Skip GPU-heavy effects and keep the current local motion tools. | If a later scene needs similar visual feedback, start with an original DOM/CSS treatment. The repository publishes MIT + Commons Clause terms for its component source. |

@@ -32,7 +32,7 @@ Read these three current documents together:
 - [Blueprint and build plan](MARKETING_OS_BLUEPRINT_PLAN.md): scope, dependencies, phases, verification, progress.
 - [Design and layout](DESIGN_AND_LAYOUT.md): visual system, content, agent comparison, research, design checklists.
 - [Animation](ANIMATION.md): sitewide clocks/geometry/interruption, component effects, role explanations, lifecycle and motion acceptance.
-- Local [website reference study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md): evidence from Freeland, Strata and earlier Antimatter; use as reference, not literal recreation instructions.
+- Local [website reference study](WEBSITE_REFERENCE_STUDY.md): evidence from Freeland, Strata and earlier Antimatter; use as reference, not literal recreation instructions.
 
 The owner's latest instructions govern. Confirmed decisions are requirements. Research shortlists and proposed scene ideas are not final selections. Resolve a relevant open choice before implementing the part that depends on it; independent work may continue.
 
@@ -98,12 +98,12 @@ letters drives the dotted contours, lines, squares and coordinates. The
 working name is **Marketing Helper**, pending a final choice.
 
 Use semantic page content, original prepared art, spatial DOM/CSS and bounded
-Canvas2D decoration where useful. Same-page handoffs follow native scroll.
-The pointer wordmark, scroll-linked orbit and intentionally opened explanations
+Canvas2D decoration where useful. Lenis smooths desktop wheel travel on the homepage using the document scroll position. Keyboard, touch and reduced motion retain native input. The supplied Vector Wordmark uses a shader confined to the hero name.
+The pointer wordmark, pointer-rotated gallery and intentionally opened explanations
 have separate clocks. Phase 3 trials glides, nav and hover. Phase 9 finishes
 the selected choreography. Keep text motion brief. Set aside dedicated SVG
-animation, a separate slider, WebGL shaders, physics and live 3D. Retain the
-palette, genuine records and backend contracts. [Motion and case research](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+animation, a separate slider, site-wide shaders, physics and live 3D. Retain the
+palette, genuine records and backend contracts. [Motion and case research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
 
 Current specifications supersede earlier implementation instructions in the
 historical §13–§19 records. Keep their tests/provenance intact. §20 lists what
@@ -204,6 +204,15 @@ phase. Use the backend phase checklist and
 never closes an unapproved visual gate. Every registered API needs explicit
 healthy-contract/auth tests. Record threat applicability, dependency findings
 and deployment-layer limits rather than claiming universal security.
+
+Extend the common security gate with three pending checks for the app’s own
+surfaces: provider secrets stay out of Git and browser-visible artifacts;
+decision, thread and review APIs enforce the active access scope; untrusted
+retrieved text cannot change authorization, review or memory decisions. Use the
+[browser and server security checks](PHASE_EXECUTION_GUIDE.md#browser-and-server-security-checks)
+for evidence and keep existing login, quota, schema and route tests. Record
+payment, commerce, public signup, OTP and upload cases as inapplicable while
+those features are absent. The gate requirements do not mark the new checks passed.
 
 No “done” or “next phase” while a required lane fails or is untested. A skipped required check is not a pass. A phase that reveals a shared integration defect must fix it or explicitly revise scope with the owner before closing.
 
@@ -537,6 +546,8 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 ### Phase 2 — data adapters, example capture, and truthful content mode
 
+**Current public mode, after the repository cleanup.** The homepage ships five labelled illustrative examples and a manifest. Actual captures stay private. The capture requirements below record the original Phase 2 decision and the standard for any future genuine case. During Phase 3 verify attribution, missing fields and read-only selection against the mode actually shipped. Phase 10 owns any new public real-company case.
+
 - Define one presentation adapter family for run, chat, triage, digest, saved history, and the five agent scenes. Keep backend result snapshots unchanged.
 - Map exact fields and null/legacy/error cases; distinguish generated `knowledge_units` summaries from original retrieved corpus rows.
 - Create deterministic test fixtures with explicit mock/control labels. The owner selected genuine saved model responses for public examples. Capture actual responses and the evidence used by that request; do not hand-edit them or reconstruct a convenient retrieval afterwards.
@@ -629,10 +640,11 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 ### Phase 3 — connected desktop opening, agent discovery and page foundation
 
-**OPEN for the revised desktop journey.** The current connected homepage is
-the editable starting point. Its vintage props, CSS depth wordmark and early
-gallery arrival were rejected. This contract supersedes the previous visual
-direction while preserving the backend, console and read-only example contracts.
+**Accepted by the owner at `a59810a`, 27 November.** Phase 4 inherits the
+reviewed gallery, dossier and existing backend, console and read-only example
+contracts. The owner chose to keep the Wave as shipped for now. The observed
+pause-control finding remains recorded for later accessibility review.
+[Verification report](/workspace/reviews/phase-3-antigravity/verification-a59810a/report.json)
 
 - **Opening.** A small number of lines explain the product. Use an original
   outcome headline, short description toward the upper right, and two
@@ -656,19 +668,22 @@ direction while preserving the backend, console and read-only example contracts.
   console** visible. Use short hover/focus feedback, stable targets and
   keyboard/touch access. Phase 9 carries this navigation through the full page.
 - **Orbit and dossier.** Chapter three uses measured scroll for stage entry
-  and exit. The new trial arranges images from the five roles in a spherical
-  shell. Try local pointer rotation while the stage is in view. Keep the
-  scroll handoff reversible. Activating a tile brings its image forward and
-  opens the role, short brief, useful result and optional sources.
+  and exit. The owner chose four named artifacts for each of the five roles.
+  The revised candidate projects 20 items, with pixel-art SVGs scoped to the
+  Orbital Sphere and the same artifacts in its dossier. Other surfaces have
+  their own art review. Keep the scroll handoff reversible. Mouse hover,
+  edge rotation and drag let visitors reach and aim at a tile. Activation
+  opens its role, short brief, result and optional sources. Review the
+  non-modal desktop drawer and the narrow modal presentation with the same
+  named artifact choices and compact stepper.
   Use an explicit **How it works** action inside the dossier for the distinct
   role explanation. Keep scroll focus, opened dossier and scene playback
   independent. The owner rejected the M1 wheel and supplied Orbit Sphere
   and Moss Island. Prototype a pointer-responsive shell of agent images
-  with selected-tile pull-forward. Review the control behavior and the
-  native scroll entry and exit before implementing the production gallery.
+  with selected-tile pull-forward. Check that the user can stop, aim and open the intended tile in one click. Check scroll entry and release with Lenis active and in native fallback.
   Phase 3 validates the gallery handoff and readable states. Phases 5–6
   prove PR & Policy, then Phase 7A–D completes the other four explanations.
-  [Clip study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
+  [Clip study](WEBSITE_REFERENCE_STUDY.md#orbit-sphere-and-moss-island)
 - **Exit from orbit.** Scroll onward in document flow. Reserve the next area for
   the product workflow, featured result and compact case previews; keep the
   Phase 3 boundary usable and prove the gallery releases. Phase 9 owns the
@@ -681,9 +696,9 @@ direction while preserving the backend, console and read-only example contracts.
   role before scaling to all five. Shortlist candidate component and motion
   patterns for all five explanations during Phase 3 planning. Validate each
   option against its role and later implementation phase. Use original visuals and the
-  [Strata source study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#2-strata-studio)
+  [Strata source study](WEBSITE_REFERENCE_STUDY.md#2-strata-studio)
   to reason about section-specific clocks, layering and flow. Compare source
-  behavior and input checks from the [motion research](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research).
+  behavior and input checks from the [motion research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research).
 - **Exit gate.** Review actual desktop motion, preserve existing responsive
   and reduced-motion paths, then rerun the full gate. Include primary/secondary
   action routing, first-scroll separation, pointer/scroll independence,
@@ -713,17 +728,17 @@ records planned work and preserves the prior evidence separately.
 | ID | Required Phase 3 implementation / review | Correspondence | Evidence required | Status |
 |---|---|---|---|---|
 | P3-01 | Product opening → separate quiet first-scroll introduction → clockwise gallery → clicked dossier → normal-flow results handoff. Compare a native view-progress glide with a short orbit-entry overlap | D §§1/3/6; A §§1/9 | Storyboard and compare rendered handoffs using the same content. First scroll reads, orbit follows, hold/reverse/fast skip and direct Explore work | OPEN |
-| P3-02 | Five contemporary, job-specific work artifacts and one art family | D §§4–6/8; A §4 | Five readable card faces and an inspected dossier; clear relationship between imagery and role | OPEN |
+| P3-02 | Four named job-specific artifacts per specialist, 20 in the sphere. Review the local SVG treatment and matching dossier art | D §§4–6/8; A §4 | Review all 20 artifact identities, readable labels and correspondence to their role across front, rear and dossier states | OPEN |
 | P3-03 | Primary Open console; secondary Spider Explore the agents; stable focus and hit targets | D §6; A §§5/8/9 | Pointer, keyboard and native destination tests, fallback and rendered hierarchy | OPEN |
 | P3-04 | Current-scale name on first screen; local pointer-driven contours, guide lines, outlined squares and coordinate numbers; crisp resting name | D §6; A §§2/8/10 | Real recording over adjacent letters, pointer exit, scroll and static/failed-graphics equivalents | OPEN |
 | P3-05 | Existing Phase 3 dithering across the site with crisp reading surfaces and approved palette | D §§4/9/10/16; A §16 | Opening, introduction, orbit and result/closing surface samples; inspect shimmer, noise layering and contrast | OPEN |
 | P3-06 | Real pixel pending state in the loading stage, usable navigation, failure/retry and cached path | D §§6/10/16; A §§3/16 | Slow/failed/ready assets and cached visit; accurate status | OPEN |
-| P3-07 | A native scroll handoff introduces the pointer-responsive spherical tile trial. Each of the five roles remains directly reachable and linked to its work images | D §§5/6/13; A §9 | Wheel, trackpad and reverse/fast scroll for entry and release. Local pointer rotation, usable hit targets at depth, keyboard and direct access to all five roles | OPEN |
-| P3-08 | Separate focused agent, clicked dossier and How it works playback. One stable agent/example ID for art, brief, result and controls | D §§3/6/7/12; A §§3/5/9 | Card click and close/back, fast input, stale-result tests, a How it works handoff and a role-specific research shortlist covering all five | OPEN |
+| P3-07 | Desktop wheel input glides through the normal-flow gallery via Lenis. The candidate uses steady inner hover, edge rotation and drag for reachability | D §§5/6/13; A §9 | Wheel, trackpad, reverse and fast scroll. Reach all 20 tiles, click the intended tile, distinguish drag from click and verify keyboard access and all five role controls | OPEN |
+| P3-08 | Separate focused agent, clicked dossier, named artifact navigation and the How it works handoff. Keep stable agent and artifact identity | D §§3/6/7/12; A §§3/5/9 | Review desktop switching with the drawer open, narrower modal focus, one-step Back, close/focus return, rapid input and role-specific explanation references | OPEN |
 | P3-09 | Stop holds, reverse retraces, latest input wins. Direct links, resize and navigation preserve state | D §§3/6; A §9 | Mouse/trackpad/keyboard, direct choice, back and resize observations | OPEN |
 | P3-10 | Short purpose/brief/result and optional evidence; read-only dossier and link to actual console; short downstream case preview boundary | D §§3/6/12; A §§3/6 | Real sources or clearly identified storyboard fixtures; long/missing data states and no public operational notes | OPEN |
 | P3-11 | Approved palette, shared typography and spacing. Use the approved visible Agents, Results and How it’s built links. Check scoped hover/focus on links, Spider and cards | D §§4/5/6/11/13; A §10 | Stable target, correct links, tap and keyboard access, contrast/spacing and unchanged role selection on hover | OPEN |
-| P3-12 | Local CSS/Canvas2D Wordmark and Spider, native orbit and bounded hover. Check offscreen cleanup, asset failure and static states | D §§6/13; A §§8/10 | Asset/module/graphics fallback, runtime preference, repeated mount and resources | OPEN |
+| P3-12 | Use the supplied Vector Wordmark shader only on the hero name, a bounded Spider decoration and a pointer-rotated gallery. Check offscreen cleanup, asset failure and static states | D §§6/13; A §§8/10 | Asset/module/graphics fallback, runtime preference, repeated mount and resources | OPEN |
 | P3-13 | Usable keyboard, focus, zoom, reduced motion and narrow flow; bespoke mobile art in Phase 12 | D §13; A §§5/10 | Actual interaction/fallback tests; normal flow and all five roles reachable | OPEN |
 | P3-14 | Measure startup, decoded assets, frame pacing, idle/repeated-switch costs | D §§6/13; A §§8/10/16 | Current captures and bounded engine budgets | OPEN |
 | P3-15 | Read-only browsing and playback; preserved capture provenance and separate review actions | D §§7/12; A §§3/6 | Network/write assertions and recording integrity checks | OPEN |
@@ -741,9 +756,19 @@ introduction, five-agent gallery, clicked dossier and exit into results.
 |---|---|---|
 | M1 · Scope and storyboard | Compare the current connected draft with the three specs and supplied references. Show the opening, introduction, orbit and dossier/result handoff in sequence. Carry over actual saved data and console routes. Bring composition options and the header choice to the owner where needed. | P3-01–P3-04, P3-08, P3-10, P3-11 |
 | M2 · Hero and header | Build the first-screen copy, pointer-local Wordmark, primary Open console and secondary Spider Explore. Verify the selected visible desktop links, dither on readable surfaces, stable targets, focus and fallbacks. | P3-02–P3-05, P3-11–P3-14 |
-| M3 · Introduction and native orbit | Build the quiet first scroll and compare the scoped glides. Review the supplied wheel clips and agree on a trajectory for all five role artifacts before revising the gallery. Verify small scroll, stop, reverse, rapid skip, direct access and the native exit. | P3-01, P3-02, P3-05, P3-07, P3-09, P3-12–P3-14 |
-| M4 · Dossier and results handoff | Connect a card click to the saved brief and result, and a separate How it works action to its handoff. Cover one pattern per role in the research shortlist. Verify loader/failure/retry, close/back, read-only behavior and the results/case boundary. Inspect the full connected motion. | P3-05, P3-06, P3-08–P3-10, P3-12–P3-16 |
+| M3 · Introduction and agent gallery | Review the revised 20-tile sphere in the Lenis document flow. Check steady aiming, tile reachability, drag versus click, keyboard and touch. Review the local Wave trial and verify stop, reverse, direct access and the native exit. | P3-01, P3-02, P3-05, P3-07, P3-09, P3-12–P3-14 |
+| M4 · Dossier and results handoff | Review the desktop drawer and narrow modal, four named artifacts, stepper and separate How it works handoff. Keep a research shortlist for all five role explanations. Check switching, loading, failure, retry, close/back, read-only behavior and the Phase 3 Results boundary. | P3-05, P3-06, P3-08–P3-10, P3-12–P3-16 |
 | M5 · Phase acceptance | Audit all 18 requirements and all 39 original checks with rendered evidence. Repair, re-audit and review connected code, then run cumulative Phase 1–3 verification and obtain owner motion acceptance. Record the exact revision and Phase 4 handoff. | P3-01–P3-18, U01–U20, S01–S19, applicable D/A checks |
+
+**Interaction correction, 22 November.** M2 reopens P3-04/P3-12 for the supplied Originkit renderer. M3 reopens P3-01/P3-07/P3-09 for desktop Lenis and mouse-follow. M4 rechecks one click, focus return and results release. M5 reruns the cumulative gate and records visual review separately. Phase 4 inherits stable selection, Phase 9 inherits the scroll owner, and Phase 12 verifies native inputs and graphics fallbacks.
+
+**Anti Gravity candidate, 26 November.** The four-artifact choice and named
+controls are owner decisions. The local SVGs, Wave, caption effect and revised
+drawer are recorded at candidate scope. The owner is publishing the code for
+review. M5 remains open for the final revision’s evidence and owner sign-off.
+The earlier 25-item results describe the previous candidate. Keep the open
+questions for Phase 4 and later phases with the
+[annotated critique](/workspace/reviews/phase-3-antigravity/critique.md#5-owner-clarification-and-later-phase-review-notes--26-november-2026).
 
 **Candidate evidence, 19 November.** M1–M4 are implemented at `cfb4db1`.
 The gallery includes 25 original work images and direct access for all five
@@ -827,6 +852,19 @@ scope does not excuse missing opening/gallery/CTA motion in this phase.
 <a id="f04--comparison-within-the-same-visual-journey"></a>
 ### Phase 4 — comparison within the same visual journey
 
+**Review input for M1.** Bring the duplicated Results content and unclear
+role switching to the owner’s Phase 4 discussion. The matrix and the use of
+a shared brief are proposals in the
+[Anti Gravity critique](/workspace/reviews/phase-3-antigravity/critique.md#5-owner-clarification-and-later-phase-review-notes--26-november-2026).
+Confirm the task and presentation with the owner during that discussion.
+
+**Implementation choice, 27 November.** Results compares two different specialist
+briefs for the same fictional repair and trade-in service. It starts with Branding
+and PR & Policy. The visitor can choose any two distinct roles, clear either
+position and inspect one explanation at a time. Use the existing public
+illustrative catalog for this phase. Review the rendered layout with the owner
+before closing. See the [Phase 4 checkpoint](PHASE_EXECUTION_GUIDE.md#12-saved-checkpoint--resume-here).
+
 - Extend the Phase 3 gallery/dossier identity; choose/remove/replace two of all five
   agents with clear useful task, brief/result and optional evidence fields.
 - Keep comparison pair separate from active stage/scroll position. Preserve
@@ -854,7 +892,7 @@ reverification. Each required item needs current evidence before a new closure.
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
 | P4-01 | Extend the Phase 3 gallery/dossier identity; choose/remove/replace two of all five agents with clear useful task, brief/result and optional evidence fields. | D §3–§7, §11–§13, §15; A §3, §5, §7–§10, §12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P4-02 | Keep comparison pair separate from active stage/scroll position. Preserve visible context and use restrained, interruptible state/shared-object transitions. No duplicate directory, autonomous carousel or fabricated intelligence ranking. | D §3–§7, §11–§13, §15; A §3, §5, §7–§10, §12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P4-02 | Keep comparison pair separate from active stage/scroll position. Keep both selected names and states visible through replacement, disclosure and return. Use restrained, interruptible transitions and keep comparison read-only by default. No duplicate directory, autonomous carousel or fabricated intelligence ranking. | D §3–§7, §11–§13, §15; A §3, §5, §7–§10, §12, §15 | Verify both identities and next actions remain recognizable in empty, partial, paired and returned states, then run the full phase loop | OPEN |
 | P4-03 | Provide the shared-stage handoff using meaningful static representation until the 2D pilot exists. Do not claim finished animation before Phase 5/Phase 6. | D §3–§7, §11–§13, §15; A §3, §5, §7–§10, §12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P4-04 | Test empty/one/two selections, rapid replacements, keyboard, long/missing values, returning focus and no generation/review/memory calls. Preserve existing mobile flow; bespoke comparison layout is reviewed in Phase 12. | D §3–§7, §11–§13, §15; A §3, §5, §7–§10, §12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P4-05 | Exit: owner-reviewed desktop comparison and all common gates pass. | D §3–§7, §11–§13, §15; A §3, §5, §7–§10, §12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
@@ -924,6 +962,15 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 ### Phase 5 — PR & Policy 2D explanation pilot
 
+**Milestones 1 and 2, 28 November.** Use the existing illustrative PR & Policy
+record for the pilot. The visitor follows the proposed zero-waste claim through
+the FTC guidance to the alternative wording and the separate request for human
+review. The record contains no reviewer decision. The
+[layout review](/workspace/reviews/phase-5/phase-5-layouts.html) shows both
+compositions at all three beats. The owner selected **A · Claim markup**. The
+implementation opens its static poster in the shared stage from either Results
+or the PR & Policy dossier.
+
 - Review candidate DOM/CSS components for a claim, cited evidence, a risk
   checkpoint and a separately labelled human-review route. Compare two
   compositions in the same art family as the dossier and comparison thumbnail.
@@ -955,7 +1002,7 @@ reverification. Each required item needs current evidence before a new closure.
 
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
-| P5-01 | Compare two original 2D compositions of the PR checkpoint and human-review route with start, checkpoint and result frames. | D §4–§8, §11–§13, §16; A §3–§6, §8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P5-01 | Compare two original 2D compositions of the PR checkpoint and human-review route. Use Stageshow to frame the start, checkpoint and result poster for M2, with original product UI and exact saved fields. | D §4–§8, §11–§13, §16; A §3–§6, §8, §10–§12, §14–§16 | Compare desktop and narrow stills for legibility, focus and attribution, then run the full phase loop | OPEN |
 | P5-02 | Bind saved-case evidence, risk and human-review status and explicit unavailable states. Keep actor and decision attribution clear. | D §4–§8, §11–§13, §16; A §3–§6, §8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P5-03 | Choose DOM/CSS and prepared art with exact fields in readable text. Consider bounded Canvas2D ornament only if it adds clarity. Check source and reuse terms. | D §4–§8, §11–§13, §16; A §3–§6, §8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P5-04 | Prove real asset readiness, static and reduced-motion controls, asset failure, hidden/offscreen cleanup, repeated open/close and measured startup/frame cost. | D §4–§8, §11–§13, §16; A §3–§6, §8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
@@ -1051,7 +1098,7 @@ reverification. Each required item needs current evidence before a new closure.
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
 | P6-01 | Animate the F05-approved poses with an elapsed-time playback clock distinct from gallery scroll. Explicit scene activation starts the reviewed explanation; play/pause/replay/close remain usable and completion holds a useful result. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P6-02 | Use selective anticipation/arcs/settle when they clarify the 2D explanation. Keep real output readable without watching playback. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P6-02 | Use selective anticipation, arcs and settle to clarify the 2D explanation. Apply Stageshow’s rehearsal to the M2 playback and M4 review. Keep real output readable without playback. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Review a desktop and narrow recording, the useful reduced-motion poster and the replay or close transition, then run the full phase loop | OPEN |
 | P6-03 | Verify switching/close during load or play, latest-intent cancellation, runtime reduced motion, missing evidence, no-GL/failure and one active scene. Playback never generates, reviews or writes memory; actual review stays server-owned. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P6-04 | Exit: actual motion/meaning accepted by owner, measured limits recorded and all common gates pass before building another specialist. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P6-D | Preserve the accepted pilot/art/UI identity and truthful useful result; risk and review routes readable without motion; check every design item. | D §3, §6–§8, §11–§13 | Rendered/spec evidence + all 39 rows below, V/C dispositions | OPEN |
@@ -1687,7 +1734,7 @@ or a concrete N/A reason. Absence of required work is not N/A.
   source links behind one case or result link. Show the company profile and
   distinguish a demonstrated recommendation from company action or measurable
   outcome. Draft a few short lines per case and judge the rendered hierarchy.
-  [Case writing research](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+  [Case writing research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
 - Approve a company profile, decision brief and independently researched public
   sources. Review the starter corpus for the selected case and migrate
   affected existing records while protecting unrelated data, then genuinely
@@ -1799,6 +1846,11 @@ or a concrete N/A reason. Absence of required work is not N/A.
 - Remove unrelated old shader only after the replacement presentation works;
   retain dependencies actually used by agent scenes/components. Console entry
   transition is quick/interruptible with correct focus and browser navigation.
+- In M3, prototype [Pretext](https://github.com/chenglou/pretext) for estimating
+  multiline message heights in long saved chat threads. Compare against the
+  current DOM-rendered conversation. Adopt a console-only dependency if the
+  prototype measurably improves layout work or scroll position without harming
+  text fidelity or access. Phase 12 verifies the chosen path on real devices.
 - Exit: all real states use the same system, function through reload/logout/error
   and pass full frontend-to-backend/agent/security/design gates.
 
@@ -1819,6 +1871,7 @@ reverification. Each required item needs current evidence before a new closure.
 | P11-02 | Preserve all run/chat/triage/digest/history/review/export/session contracts, honest loading/empty/error/retry states, usable unsupported-mode handling and rapid request/agent isolation. No fake model-stage timing/progress. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P11-03 | Remove unrelated old shader only after the replacement presentation works; retain dependencies actually used by agent scenes/components. Console entry transition is quick/interruptible with correct focus and browser navigation. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P11-04 | Exit: all real states use the same system, function through reload/logout/error and pass full frontend-to-backend/agent/security/design gates. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P11-05 | Benchmark Pretext’s prepared height estimates with representative long multiline threads, including the existing chat content and native wrapping. Keep messages in semantic DOM and isolate any adopted code to the console. | D §5, §13, §16; A §10, §16 | Compare layout time, visible jumps and console JS cost. Test zoom, mixed scripts, font loading, resize, copy/select and keyboard access. Save the result even if native layout wins. | OPEN |
 | P11-D | Shared typography/palette/padding/icons/buttons/lists/tables/chat/status/forms; actual loading/error/empty/retry and all 39 design checks. | D §3–§6, §11–§16 | Rendered/spec evidence + all 39 rows below, V/C dispositions | OPEN |
 | P11-M | Prompt real feedback with no fake stage/progress, interruptible entry, stale-request isolation, honest review/session and no unrelated decorative shader. | A §3, §7, §8, §10–§12, §15, §16 | Real state/motion/failure evidence + applicable A/M/P dispositions | OPEN |
 | P11-V | Every run/chat/triage/digest/history/review/export/login/logout state, provider/auth failures, actual APIs and full gate. | §5/§11 and both counterpart files | Exact final revision, audit/fixes/re-audit, code review/fixes, tests and acceptance | OPEN |
@@ -1915,7 +1968,7 @@ reverification. Each required item needs current evidence before a new closure.
 |---|---|---|---|---|
 | P12-01 | Consolidate prior safeguards and complete deferred responsive/touch composition: 360/390/768 widths; 1280×720,1366×768,1440×900,1920×1080 desktop; zoom, long text, keyboard, reduced motion and unavailable graphics. Test tap and focus in the accepted header and orbit with hover unavailable. Check natural scroll and readable rest states. | D §4–§8, §11, §13, §15, §16; A §5, §8–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P12-02 | Review native/static five-role discovery and readable pair comparison on narrow screens. Choose lower-cost scene/art from measured capability, not a new theme. Verify relevant real Safari viewport bars/rotation/keyboard, not Chromium alone. | D §4–§8, §11, §13, §15, §16; A §5, §8–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P12-03 | Measure normal-motion frame pacing, initial/first-open transfer/startup, idle CPU/offscreen scheduling, DPR and repeated-switch memory; automated accessibility plus manual focus/readability. Check every subsystem, not only the PR pilot. | D §4–§8, §11, §13, §15, §16; A §5, §8–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P12-03 | Measure normal-motion frame pacing, initial/first-open transfer/startup, idle CPU/offscreen scheduling, DPR and repeated-switch memory across subsystems. Use automated accessibility and manual focus/readability checks. Verify Phase 11’s chosen long-chat layout on real devices, including zoom and scroll anchoring. | D §4–§8, §11, §13, §15, §16; A §5, §8–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P12-04 | Starting targets: landing JS ≤180kB gzip, desktop Lighthouse performance ≥80 / accessibility ≥95; separate scene/component budgets set from Phase 5/earlier evidence. Targets and source-template optimization claims are not verified passes. | D §4–§8, §11, §13, §15, §16; A §5, §8–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P12-05 | Exit: complete usable device/fallback experience and documented measurements, owner review plus all common gates; unresolved required checks stay OPEN. | D §4–§8, §11, §13, §15, §16; A §5, §8–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P12-D | Complete deferred mobile/touch/zoom/long-text art/layout, readable pair comparison, all role states and consistent graphite/dither/loader treatment. | D §4–§8, §11, §13, §15, §16 | Rendered/spec evidence + all 39 rows below, V/C dispositions | OPEN |
@@ -2172,7 +2225,7 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 ## 7. Reference-study handoff and application rules
 
-The local [website study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md) contains
+The local [website study](WEBSITE_REFERENCE_STUDY.md) contains
 full reported findings/source distinctions. Use all relevant lessons sitewide,
 not merely a new Phase 3 paragraph:
 
@@ -2429,22 +2482,22 @@ The owner confirmed PR & Policy first; Phase 7A–Phase 7D therefore cover Brand
 
 | Stage | Entry dependencies and owner choices | Design requirements | Animation requirements | Reference or implementation evidence to consult | Additional evidence required before advancing |
 |---|---|---|---|---|---|
-| Phase 0 | Owner decisions; Freeland/Strata/Antimatter study and component sources | D §1–§10, §14, §16 | A §1–§4, §8, §13–§16 | [Source evidence and confidence](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#purpose-and-reading-rules) | Evidence confidence and sitewide dispositions reconciled; general research sufficient, bounded art/composition reviews assigned |
+| Phase 0 | Owner decisions; Freeland/Strata/Antimatter study and component sources | D §1–§10, §14, §16 | A §1–§4, §8, §13–§16 | [Source evidence and confidence](WEBSITE_REFERENCE_STUDY.md#purpose-and-reading-rules) | Evidence confidence and sitewide dispositions reconciled; general research sufficient, bounded art/composition reviews assigned |
 | Phase 1 | Retained completed functional baseline | D §2, §3, §12, §13, §15 | A §3, §10, §15 | App routes, API and test evidence | History/review/request isolation/all-agent/session contracts preserved under new visuals; historical PASS not rerun here |
-| Phase 2 | Phase 1 PASS; Q01 genuine public examples | D §2, §3, §7, §8, §12 | A §3, §4, §6, §16 | [Source vs. prepared content](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#211-prepared-assets-versus-functioning-interfaces) | Adapters/captures immutable, missing fields honest, saved-data selection read-only; public data separate from prepared art |
-| Phase 3 | Phase 2 functional evidence; Q10/Q12/Q13/Q14/Q16–Q20 | D §1–§6, §9–§13, §15, §16 | A §1–§3, §5, §7–§13, §15, §16 | [First scroll, orbit and header trials](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) | Storyboard then verify normal opening/intro/orbit, pointer-only name, sitewide dither, scroll-glide and header trials, stable hover, clicked dossier and separate explanation handoff plus full gate |
-| Phase 4 | Phase 3 PASS; Q02 pair/shared-stage layout | D §3–§7, §11–§13, §15 | A §3, §5, §7–§10, §12, §15 | [Visual focus vs. selectable state](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#2-strata-studio) and the Phase 3 proof | Select/remove/replace two records; preserve active ID/pair/focus and usable stage handoff; no inference/writes |
-| Phase 5 | Phase 4 PASS; Q03 PR pilot, Q05 guided 2D sequence, real data | D §4–§8, §11–§13, §16 | A §3–§6, §8, §10–§12, §14–§16 | [Role-specific 2D scope](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) and original PR stills | Reviewed original 2D compositions and exact field bindings; readable asset fallback, lifecycle and measured first-open budget |
-| Phase 6 | Phase 5 PASS; accepted PR static proof | D §3, §6–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | Approved Phase 5 stills and the interruption contract | Actual accepted pilot motion; deterministic play/pause/replay/close, useful final frame, cancellation and read-only playback |
+| Phase 2 | Phase 1 PASS; Q01 genuine public examples | D §2, §3, §7, §8, §12 | A §3, §4, §6, §16 | [Source vs. prepared content](WEBSITE_REFERENCE_STUDY.md#211-prepared-assets-versus-functioning-interfaces) | Adapters/captures immutable, missing fields honest, saved-data selection read-only; public data separate from prepared art |
+| Phase 3 | Phase 2 functional evidence; Q10/Q12/Q13/Q14/Q16–Q20 | D §1–§6, §9–§13, §15, §16 | A §1–§3, §5, §7–§13, §15, §16 | [First scroll, orbit and header trials](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) | Storyboard then verify normal opening/intro/orbit, pointer-only name, sitewide dither, scroll-glide and header trials, stable hover, clicked dossier and separate explanation handoff plus full gate |
+| Phase 4 | Phase 3 PASS; Q02 pair/shared-stage layout | D §3–§7, §11–§13, §15 | A §3, §5, §7–§10, §12, §15 | [Visual focus vs. selectable state](WEBSITE_REFERENCE_STUDY.md#2-strata-studio) and the Phase 3 proof | Select/remove/replace two records; preserve active ID/pair/focus and usable stage handoff; no inference/writes |
+| Phase 5 | Phase 4 PASS; Q03 PR pilot, Q05 guided 2D sequence, real data | D §4–§8, §11–§13, §16 | A §3–§6, §8, §10–§12, §14–§16 | [Role-specific 2D scope](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) and [Stageshow framing](WEBSITE_REFERENCE_STUDY.md#illustration-and-rendering-tools) | Reviewed original 2D compositions, exact field bindings, readable fallback, lifecycle and measured first-open budget |
+| Phase 6 | Phase 5 PASS; accepted PR static proof | D §3, §6–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | Approved Phase 5 stills, interruption contract and [Stageshow rehearsal](WEBSITE_REFERENCE_STUDY.md#illustration-and-rendering-tools) | Actual accepted pilot motion, deterministic play/pause/replay/close, useful final frame, cancellation and read-only playback |
 | Phase 7A | Phase 6 PASS; Branding art/story review | D §4–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | Accepted PR viewer baseline and original Branding evidence | Distinct original Branding card/thumbnail/scene; attributable input/evidence/output, no invented ranking; independent full gate |
 | Phase 7B | Phase 7A PASS; Social art/story review | D §4–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | Accepted viewer baseline and labelled Social signal | Distinct signal/editorial story, labelled supplied input; no monitoring/posting; independent art/motion/full gate |
 | Phase 7C | Phase 7B PASS; Product Marketing art/story review | D §4–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | Accepted viewer baseline and exact Product Marketing source facts | Distinct facts/recommendation story with exact units and available values; no invented absence/TCO; independent full gate |
-| Phase 7D | Phase 7C PASS; Field Events art/story review | D §4–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | [Company brief and public event evidence](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#short-case-previews-with-evidence-on-demand) | Distinct brief/plan artifact, no booking/scheduling claim; independent card/scene/fallback/motion/full gate |
+| Phase 7D | Phase 7C PASS; Field Events art/story review | D §4–§8, §11–§13 | A §3–§8, §10–§12, §14–§16 | [Company brief and public event evidence](WEBSITE_REFERENCE_STUDY.md#short-case-previews-with-evidence-on-demand) | Distinct brief/plan artifact, no booking/scheduling claim; independent card/scene/fallback/motion/full gate |
 | Phase 8 | All Phase 7 children PASS; comparison/scene infrastructure | D §3, §6–§8, §11–§13 | A §3, §5, §6, §8–§12, §15 | Phase 3–7 rendered journey and state evidence | Discover/compare/open/inspect/close/back retain identity/pair/focus; one active scene; cancelled stale work and no API side effects |
-| Phase 9 | Phase 8 PASS; reviewed Phase 3 geometry and current Q06/Q09/Q10/Q14 | D §3–§8, §11, §13 | A §5, §7–§12, §15 | [Scroll and navigation research](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#scroll-and-the-glide-between-sections) and Phase 3 trial evidence | Production-wide glides and accepted nav/hover, direct/deep entry/back, native scroll release, input and fallback checks |
-| Phase 10 | Phase 9 PASS; implementation/source/evaluation evidence | D §3, §6, §11–§15 | A §1, §3, §6, §10–§12 | [Case writing and corpus status](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#short-case-previews-with-evidence-on-demand) | Readable engineering and accurate workflow/memory/claim/real-company demonstration attribution; real counts/links/methodology, no fake visual proof |
-| Phase 11 | Phase 10 PASS; Phase 1 contracts and shared component sheet | D §3–§6, §11–§16 | A §3, §7, §8, §10–§12, §15, §16 | Shared-controls baseline and existing console contracts | Login/console states share system and real feedback, request/session/review unaffected; irrelevant old shader removed only with verified replacement |
-| Phase 12 | Phase 11 PASS; all prior deferred device/budget issues | D §4–§8, §11, §13, §15, §16 | A §5, §8–§12, §14–§16 | [Scroll fallback and input examples](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#scroll-and-the-glide-between-sections) and measured device evidence | Bespoke mobile/touch, real Safari checks, manual/automated a11y, measured payload/frame pacing/idle/memory per subsystem |
+| Phase 9 | Phase 8 PASS; reviewed Phase 3 geometry and current Q06/Q09/Q10/Q14 | D §3–§8, §11, §13 | A §5, §7–§12, §15 | [Scroll and navigation research](WEBSITE_REFERENCE_STUDY.md#scroll-and-the-glide-between-sections) and Phase 3 trial evidence | Production-wide glides and accepted nav/hover, direct/deep entry/back, native scroll release, input and fallback checks |
+| Phase 10 | Phase 9 PASS; implementation/source/evaluation evidence | D §3, §6, §11–§15 | A §1, §3, §6, §10–§12 | [Case writing and corpus status](WEBSITE_REFERENCE_STUDY.md#short-case-previews-with-evidence-on-demand) | Readable engineering and accurate workflow/memory/claim/real-company demonstration attribution; real counts/links/methodology, no fake visual proof |
+| Phase 11 | Phase 10 PASS; Phase 1 contracts and shared component sheet | D §3–§6, §11–§16 | A §3, §7, §8, §10–§12, §15, §16 | Shared controls, existing console contracts and [Pretext](WEBSITE_REFERENCE_STUDY.md#illustration-and-rendering-tools) | Verify real feedback, request/session/review and any shader replacement. Compare the native chat baseline with the height-estimation trial. |
+| Phase 12 | Phase 11 PASS; all prior deferred device/budget issues | D §4–§8, §11, §13, §15, §16 | A §5, §8–§12, §14–§16 | [Scroll fallback and input examples](WEBSITE_REFERENCE_STUDY.md#scroll-and-the-glide-between-sections) and measured device evidence | Bespoke mobile/touch, real Safari checks, manual/automated a11y, measured payload/frame pacing/idle/memory per subsystem |
 | Phase 13 | Phase 12 PASS; current full acceptance/evidence map | D §1–§16 | A §1–§16 | Accepted milestone evidence for the whole journey | Combined motion-to-product visit with every scene and full agent workflow; failure/interrupt/context cases, owner review and exact release revision |
 | Phase 14 | Phase 13 PASS; Q07 and explicit deployment request | D §6, §12, §13 | A §3, §8, §10–§12, §16 | Actual host and release-revision evidence | Real host health/session/assets/deep routes/persistence/proxy and complete smoke journey; no inferred hosting/publish |
 
@@ -2465,10 +2518,10 @@ the owning milestone. Resume from its last recorded evidence.
 | [0](#phase-0-completion-contract) | Confirm product direction and existing constraints | Read the supplied reference sources and distinguish reported behavior from verified evidence | Assign each treatment and pending decision to its phase | Check all three specs agree and note what the next phase inherits |
 | [1](#phase-1-completion-contract) | Trace login, API and current functional baseline | Restore saved workflow details and server-owned review | Verify request cancellation, session/origin and honest states | Exercise all five roles, triage, digest, history, export and logout in the harness |
 | [2](#phase-2-completion-contract) | Map actual fields, provenance and missing states | Build and check snapshot adapters and controlled fixtures | Verify five genuine saved captures and request-time sources | Test legacy and missing values, preserved snapshots and read-only selection |
-| [3](#phase-3-completion-contract) | Trace baseline and agree on the opening/storyboard | Opening, pointer Wordmark, Spider, dither and header trial | Quiet introduction, reversible glide and native five-agent orbit | Dossier, How it works handoff and results exit with end-to-end interaction evidence |
-| [4](#phase-4-completion-contract) | Confirm pair rules, shared-stage boundary and inherited gallery | Build comparison and empty/one/two states | Bind saved data and support remove/replace, open/close and focus return | Exercise fast selection, long/missing results and read-only behavior |
-| [5](#phase-5-completion-contract) | Confirm PR brief, exact bindings and human-review route | Show two 2D compositions with start, checkpoint and result frames | Build the chosen static proof and asset/fallback behavior | Inspect rendered stills, review attribution and measure first-open cost |
-| [6](#phase-6-completion-contract) | Confirm the approved PR stills and playback timing | Implement timed playback and useful result hold | Connect play/pause/replay/close, cancellation and reduced-motion paths | Confirm latest intent, clean resource release, read-only replay and owner motion feedback |
+| [3](#phase-3-completion-contract) | Trace baseline and agree on the opening/storyboard | Opening, pointer Wordmark, Spider, dither and header trial | Quiet introduction, reversible desktop Lenis glide and mouse-follow agent sphere | Dossier, How it works handoff and results exit with end-to-end interaction evidence |
+| [4](#phase-4-completion-contract) | Confirm pair rules, shared-stage boundary and inherited gallery | Build comparison and empty/one/two states with visible identities | Bind saved data and support remove/replace, open/close and focus return | Exercise fast selection, long/missing results and read-only behavior |
+| [5](#phase-5-completion-contract) | Confirm PR brief, exact bindings and human-review route | Use Stageshow to frame two original compositions with start, checkpoint and result frames | Build the chosen static proof and asset/fallback behavior | Inspect rendered stills, review attribution and measure first-open cost |
+| [6](#phase-6-completion-contract) | Confirm the approved PR stills and playback timing | Apply Stageshow to timed playback and useful result hold | Connect play/pause/replay/close, cancellation and reduced-motion paths | Rehearse desktop/narrow playback, latest intent, cleanup and read-only replay |
 | [7A](#phase-7a-completion-contract) | Choose Branding brief, positioning fields and sources | Build distinct positioning artwork and readable start/result frames | Connect the shared playback and compare handoff | Check attribution, missing evidence, interruption and fallback with rendered evidence |
 | [7B](#phase-7b-completion-contract) | Choose a labelled supplied Social signal and suggested response | Build the signal-to-response artwork and readable states | Connect explicit playback, switch and close | Check source attribution, interruption and wording about what the agent actually does |
 | [7C](#phase-7c-completion-contract) | Confirm Product Marketing comparison facts, scope and units | Build the comparison-to-supported-claim frames | Connect identity, playback and long/missing value handling | Verify source/units, visible result, interruption and fallback |
@@ -2476,7 +2529,7 @@ the owning milestone. Resume from its last recorded evidence.
 | [8](#phase-8-completion-contract) | Map the gallery-to-dossier-to-compare journey and state owners | Connect explicit agent selection, comparison and one active stage | Wire evidence and close/back with restored focus and context | Run the joined journey, rapid switch and failed asset checks |
 | [9](#phase-9-completion-contract) | Revisit accepted Phase 3 header, glides and current scroll geometry | Finish native handoffs, navigation and hover | Connect workflow, result and case boundaries to the closing console action | Verify scroll release, direct entry, focus return and fallback across the page |
 | [10](#phase-10-completion-contract) | Confirm real-company brief, public sources and claim methods | Replace active corpus and migrate affected records with Phase 2 provenance | Recapture examples and assemble concise case previews and verifiable detail | Audit claims, engineering views, attribution, links and disclosure behavior |
-| [11](#phase-11-completion-contract) | Trace actual console, login and session contracts | Apply shared layouts, controls and focus patterns | Wire truthful loading/error/empty and interruptible navigation | Recheck all request, review and session paths plus visual consistency |
+| [11](#phase-11-completion-contract) | Trace actual console, login and session contracts | Apply shared layouts, controls and focus patterns | Wire truthful states and evaluate Pretext on long chat threads | Recheck requests, review and sessions. Record the Pretext comparison and chosen path |
 | [12](#phase-12-completion-contract) | Review carried device, accessibility and performance constraints | Complete mobile/touch layouts and safe alternatives | Tune assets and offscreen work from measured behavior | Check Safari, keyboard, zoom, reduced motion and budgets |
 | [13](#phase-13-completion-contract) | Define release-candidate revision and full end-to-end journey | Exercise showcase, compare, playback and evidence to console | Exercise real workflows and failure recovery on the same candidate | Reconcile recorded design/motion evidence and review the release candidate with the owner |
 | [14](#phase-14-completion-contract) | Confirm requested host, release, persistence and access decisions | Prepare and verify deployment against the accepted release | Check actual URL, direct routes, sessions, assets and persistence | Verify hosted failure behavior, performance and smoke journey |
@@ -2494,13 +2547,13 @@ The Phase 7 parent advances when each of 7A–7D completes its own M5.
 
 | Phase | Verify before advancing |
 |---|---|
-| 3 | Opening → readable quiet intro → native orbit → dossier → results. Check pointer-only Vector, Spider, hover/focus, dither, nav and section-glide trials and direct access. |
+| 3 | Opening → readable quiet intro → mouse-follow sphere → dossier → results. Check pointer-only Vector, Spider, hover/focus, dither, nav and section-glide trials and direct access. |
 | 4–8 | Preserve intent and selected IDs. Prove one PR 2D explanation, then distinct patterns for each remaining role. Test real field bindings, static equivalents and playback interruption. |
 | 9 | Review the chosen glides, menu and hover across the whole page. Exercise pointer/focus crossing, tap, Escape, resize, hash/back and native scroll past the orbit. |
 | 10 | Check that a browseable real-company case leads to verified evidence, a concrete recommendation and its limits. Record corpus, existing-store migration and genuine capture work with Phase 2 provenance. |
 | 11–14 | Apply shared controls and settled dither, then verify input modes, reduced motion, performance and full product journeys. |
 
-See the [source study and trial criteria](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) for the mechanics behind
+See the [source study and trial criteria](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research) for the mechanics behind
 these checks. Record the tested behavior, rendered evidence and any open
 visual choice in the phase audit.
 
@@ -3412,7 +3465,7 @@ F01/F02 remain complete. **F03 stays OPEN and F04 is not eligible.**
 ## 20. Sitewide reconciliation of references, components and prior direction
 
 This replaces the earlier F03-only appendix. All numbered sections across the
-three local specifications have been reviewed. The [reference study](/workspace/reviews/WEBSITE_REFERENCE_STUDY.md)
+three local specifications have been reviewed. The [reference study](WEBSITE_REFERENCE_STUDY.md)
 retains detailed source facts/values; the current specs translate those facts into
 sitewide requirements, rejected assumptions and bounded review work. We do not
 copy every reference effect or rewrite actual historical test results.
@@ -3459,7 +3512,7 @@ unknowns remain in the study; our own geometry/budgets require measurement.
 | R13 | Project hover zoom/text/arrow swaps and marquee hover deceleration are local; gallery hover/links not proven | Restrained optional real feedback, not global tilt/magnet or invisible selection; no endless client/logo marquee without useful real content | D6/15; A5/7; Phase 3/Phase 4/Phase 10/Phase 11 |
 | R14 | Polished website/product views are prepared JPGs, not embedded working interfaces | Original prepared art supplies detail; real result/action remains DOM/data | D6/8/12; A3/4/8/16; Phase 3–Phase 11 |
 | R15 | Apparent bevel/light can be shading; modelling software unknown | Use any useful depth in CSS or prepared art and review legibility | D4/8; A4/10/14; Phase 5–Phase 7 |
-| R16 | Strata cube hero is time/pointer WebGL, gallery CSS projection and footer dots Canvas2D; pointer camera reset differs by effect | Local pointer Wordmark, scroll-controlled orbit and original dot-matrix close; normal footer links, deliberate per-effect pointer exit/reset and live geometry only where needed | D6/8; A8/9; Phase 3/Phase 5 |
+| R16 | Strata cube hero is time/pointer WebGL, gallery CSS projection and footer dots Canvas2D; pointer camera reset differs by effect | Supplied pointer Wordmark, scroll entry into a mouse-follow sphere and original dot-matrix close; normal footer links, deliberate per-effect pointer exit/reset and live geometry only where needed | D6/8; A8/9; Phase 3/Phase 5 |
 | R17 | Typography and spacing establish hierarchy; source fonts/huge spacers are not universal | Expressive reviewed headline/art scale and quiet reading widths; no copied fonts or blank spacer rhythm | D3/5/11; A1/9; Phase 3/Phase 10/Phase 11 |
 | R18 | Reference palettes/content are studio identities | Keep five tokens and honest business/engineering content, no fake clients/awards/pricing | D1/4/9–12; A2/13; Phase 3/Phase 10/Phase 11 |
 | R19 | Texture can be static; multiple grain layers compete | Carry the existing Phase 3 dither across the site with legible text, clean focus and controlled compositing | D4/9/16; A10/16; Phase 3/Phase 5/Phase 12 |
