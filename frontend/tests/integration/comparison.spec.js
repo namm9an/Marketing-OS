@@ -12,6 +12,12 @@ const ids = Object.keys(names);
 const position = (page, number) => page.locator('#results').getByRole('group', { name: `${number} comparison position` });
 const choice = (page, number) => position(page, number).getByRole('combobox');
 
+async function select(page, trigger, id) {
+  await trigger.click();
+  await page.getByRole('option', { name: new RegExp('^' + names[id]) }).click();
+  await expect(trigger).toHaveAttribute('data-value', id);
+}
+
 test('all ten distinct pairs retain the correct briefs and recommendations, including after clearing both positions', async ({ page }) => {
   const api = [];
   page.on('request', req => { if (new URL(req.url()).pathname.startsWith('/api/')) api.push(req.url()); });
@@ -19,16 +25,22 @@ test('all ten distinct pairs retain the correct briefs and recommendations, incl
     (await page.request.get(`/examples/${id.replaceAll('_', '-')}.json`)).json()));
   await page.goto('/#results');
   const first = choice(page, 'First'), second = choice(page, 'Second');
-  await expect(first).toHaveValue('branding');
-  await expect(second).toHaveValue('pr');
-  await expect(first.getByRole('option', { name: 'PR & Policy' })).toBeDisabled();
-  await expect(second.getByRole('option', { name: 'Branding' })).toBeDisabled();
+  await expect(first).toHaveAttribute('data-value', 'branding');
+  await expect(second).toHaveAttribute('data-value', 'pr');
+  await first.click();
+  await expect(page.getByRole('option', { name: /^PR & Policy/ })).toBeDisabled();
+  await first.press('Escape');
+  await second.click();
+  await expect(page.getByRole('option', { name: /^Branding/ })).toBeDisabled();
+  await second.press('Escape');
   for (const [index, id] of ids.entries()) {
     if (index === ids.length - 1) break;
-    if (await second.inputValue() === id) await second.selectOption('');
-    await first.selectOption(id);
+    if (await second.getAttribute('data-value') === id) {
+      await position(page, 'Second').getByRole('button', { name: 'Remove ' + names[id] }).click();
+    }
+    await select(page, first, id);
     for (let other = index + 1; other < ids.length; other++) {
-      await second.selectOption(ids[other]);
+      await select(page, second, ids[other]);
       for (const [slot, bundle] of [['First', bundles[index]], ['Second', bundles[other]]]) {
         await expect(position(page, slot).getByText(bundle.brief, { exact: true })).toBeVisible();
         await expect(position(page, slot).getByText(bundle.result, { exact: true })).toBeVisible();
@@ -36,20 +48,25 @@ test('all ten distinct pairs retain the correct briefs and recommendations, incl
     }
   }
   await position(page, 'First').getByRole('button', { name: 'Remove Product Marketing' }).click();
-  await expect(first).toHaveValue('');
-  await expect(second).toHaveValue('events');
+  await expect(first).toHaveAttribute('data-value', '');
+  await expect(second).toHaveAttribute('data-value', 'events');
   await position(page, 'Second').getByRole('button', { name: 'Remove Field Events' }).click();
   await expect(page.locator('#results').getByRole('article')).toHaveCount(0);
   await expect(first).toBeEnabled();
   await expect(second).toBeEnabled();
-  await first.selectOption('social');
+  await select(page, first, 'social');
   await expect(position(page, 'First').getByText(bundles[2].result, { exact: true })).toBeVisible();
   expect(api).toEqual([]);
 });
 
 test('keyboard opens the comparison explanation and Back returns focus to the same pair', async ({ page }) => {
   await page.goto('/#results');
-  await choice(page, 'First').selectOption('events');
+  const first = choice(page, 'First');
+  await first.press('ArrowDown');
+  await expect(first).toHaveAttribute('aria-expanded', 'true');
+  await first.press('End');
+  await first.press('Enter');
+  await expect(first).toHaveAttribute('data-value', 'events');
   const opener = position(page, 'First').getByRole('button', { name: 'How it works for Field Events' });
   await opener.scrollIntoViewIfNeeded();
   await opener.focus();
@@ -59,8 +76,8 @@ test('keyboard opens the comparison explanation and Back returns focus to the sa
   await page.goBack();
   await expect(opener).toBeFocused();
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(y);
-  await expect(choice(page, 'First')).toHaveValue('events');
-  await expect(choice(page, 'Second')).toHaveValue('pr');
+  await expect(choice(page, 'First')).toHaveAttribute('data-value', 'events');
+  await expect(choice(page, 'Second')).toHaveAttribute('data-value', 'pr');
   await expect(page.getByRole('button', { name: 'Close explanation' })).toHaveCount(0);
   const accessibility = await new AxeBuilder({ page }).include('#results')
     .withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
@@ -81,9 +98,9 @@ test('a failed example can retry independently and a late response cannot overwr
     fail = false;
     await right.getByRole('button', { name: 'Try again' }).click();
     await expect(right.getByRole('heading', { name: 'A communication recommendation' })).toBeVisible();
-    await choice(page, 'First').selectOption('events');
+    await select(page, choice(page, 'First'), 'events');
     await expect(left.getByRole('status')).toContainText('Loading');
-    await choice(page, 'First').selectOption('social');
+    await select(page, choice(page, 'First'), 'social');
     await expect(left.getByRole('heading', { name: 'A community-content recommendation' })).toBeVisible();
     const pending = page.waitForResponse('**/examples/events.json');
     releaseEvents();
@@ -120,7 +137,7 @@ test('long public text wraps at a narrow width and an invalid record is marked u
 
 test('gallery and evidence disclosure leave the comparison pair intact', async ({ page }) => {
   await page.goto('/#results');
-  await choice(page, 'First').selectOption('events');
+  await select(page, choice(page, 'First'), 'events');
   const events = position(page, 'First');
   const support = events.getByText('Sources and rationale', { exact: true });
   await support.click();
@@ -132,8 +149,8 @@ test('gallery and evidence disclosure leave the comparison pair intact', async (
   await page.getByRole('group', { name: 'Choose a specialist' }).getByRole('button', { name: 'Social Community' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Close dossier' }).click();
   await page.getByRole('navigation', { name: 'Showcase' }).getByRole('link', { name: 'Results' }).click();
-  await expect(choice(page, 'First')).toHaveValue('events');
-  await expect(choice(page, 'Second')).toHaveValue('pr');
+  await expect(choice(page, 'First')).toHaveAttribute('data-value', 'events');
+  await expect(choice(page, 'Second')).toHaveAttribute('data-value', 'pr');
   await expect(events.getByRole('link', { name: record.sources[0].title })).toBeVisible();
 });
 
@@ -148,9 +165,9 @@ test('the latest explanation owns Back and a replaced specialist cannot return v
   await page.goBack();
   await expect(second).toBeFocused();
   await second.click();
-  await choice(page, 'Second').selectOption('social');
+  await select(page, choice(page, 'Second'), 'social');
   await expect(page.getByRole('button', { name: 'Close explanation' })).toHaveCount(0);
   await page.goForward();
   await expect(page.getByRole('heading', { name: 'PR & Policy: How it works' })).toHaveCount(0);
-  await expect(choice(page, 'Second')).toHaveValue('social');
+  await expect(choice(page, 'Second')).toHaveAttribute('data-value', 'social');
 });

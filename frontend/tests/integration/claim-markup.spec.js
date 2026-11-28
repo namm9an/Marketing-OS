@@ -43,7 +43,7 @@ for (const entry of ['comparison', 'dossier']) {
     } else {
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.goBack();
-      await expect(page.locator('#results').getByRole('combobox', { name: 'Second specialist' })).toHaveValue('pr');
+      await expect(page.locator('#results').getByRole('combobox', { name: 'Second specialist' })).toHaveAttribute('data-value', 'pr');
     }
     await expect(opener).toBeFocused();
     await expect(opener).toBeInViewport();

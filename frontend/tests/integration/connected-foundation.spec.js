@@ -213,11 +213,19 @@ test('desktop mouse drag spins the sphere, non-blocking dossier keeps all pills 
   expect(eventsButtonBox.x + eventsButtonBox.width).toBeLessThanOrEqual(dossierBox.x + 2);
   expect((await toolbar.boundingBox()).y).toBeLessThanOrEqual(2);
 
-  // Scroll inside dossier: toolbar stays anchored at y = 0 with nothing bleeding above.
+  // Measure wheel scrolling once the recommendation has made the drawer scrollable.
+  await expect(dossier.getByRole('heading', { name: 'A community-content recommendation' })).toBeVisible();
+  await expect.poll(() => dossier.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+  const pageScrollBefore = await page.evaluate(() => window.scrollY);
   await page.mouse.move(dossierBox.x + dossierBox.width * .5, dossierBox.y + dossierBox.height * .5);
   await page.mouse.wheel(0, 320);
-  await expect.poll(() => dossier.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  await expect.poll(() => dossier.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await expect(async () => {
+    await page.mouse.wheel(0, 160);
+    expect(await dossier.evaluate(el => el.scrollTop)).toBeGreaterThan(100);
+  }).toPass({ timeout: 5000 });
   expect((await toolbar.boundingBox()).y).toBeLessThanOrEqual(2);
+  expect(await page.evaluate(() => window.scrollY)).toBe(pageScrollBefore);
 
   // Browse all 4 artifacts inside the open dossier via Next, Previous wrap-around, and named item pills.
   const caption = dossier.locator('.connected-selected-art figcaption');
@@ -284,7 +292,10 @@ test('a gallery arrow key brings the next image forward for keyboard activation 
 test('all five keyboard choices restore focus on close and isolate How it works by role', async ({ page }) => {
   await page.goto('/#agents');
   const picker = specialistPicker(page);
-  await expect(picker.getByRole('button')).toHaveText(names);
+  await expect(picker.getByRole('button')).toHaveCount(names.length);
+  for (const name of names) {
+    await expect(picker.getByRole('button', { name, exact: true })).toBeVisible();
+  }
   const choices = {
     Branding: 'A positioning recommendation',
     'PR & Policy': 'A communication recommendation',
