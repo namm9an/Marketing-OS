@@ -131,6 +131,8 @@ trigger, an ordered explanation and a useful final static state.
 
 Each instrument shares deterministic `Play / Pause / Replay / Close` controls plus clickable beat triggers (`[01] [02] [03]`) on an elapsed-time React clock (4–6s total pace), holds its final readable state cleanly, cancels immediately on close/switch/Back, and falls back to a complete static poster under `prefers-reduced-motion: reduce`.
 
+![Antimatter progressive step-ladder pacing reference for clickable 01-03 beats beside an evolving 2D visual](references/antimatter-step-ladder.jpg)
+
 For each explanation review the start, decision and result poses, exact
 data bindings, normal and missing states, reset during a role change,
 real asset readiness, readable fallback and startup cost. Use tightly
@@ -284,6 +286,15 @@ timers, listeners, observers and frames. Stop unnecessary work offscreen or
 when playback ends, and verify cancellation and resource cleanup after
 switch/unmount. Prepared assets and animation startup failures retain the
 readable state. [Implementation references](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+
+### Phase 9–10 choreography & StringTune visual references
+
+| Motion beat / module scope | Reference frame (motion & structure only — keep Marketing OS tokens) |
+|---|---|
+| **`#introduction` word-by-word scroll scrub (Phase 9)** — Antimatter (`00:01`) + Freeland (`00:04`) contrast reveal | ![Antimatter word-by-word scroll contrast reveal](references/antimatter-intro-scrub.jpg) |
+| **`#introduction` stippled orbital ring & `[01]/[02]/[03]` anchors (Phase 9)** — Arrakis (`00:12`) light-paper scroll geometry | ![Arrakis light-paper stippled orbital ring and numbered anchors](references/arrakis-stippled-orbit.jpg) |
+| **`#agents` reversible sphere unfold/gather (Phase 9)** — Jasper Freeland (`00:01 → 00:03`) scroll fold | ![Jasper Freeland floating cards gathering on scroll](references/freeland-card-fold.jpg) |
+| **Phase 9–10 `@fiddle-digital/string-tune` module scope** — keep only `01`, `02`, `03`, `05`, `08` (dark band), `010`; smoother OFF | ![StringTune modules 01-016 reference](references/stringtune-modules.png) |
 
 ## 9. Connected page choreography and spatial geometry
 

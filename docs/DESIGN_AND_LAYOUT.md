@@ -460,6 +460,12 @@ visually trials this dark closing band to verify how it corresponds with the
 continuous light paper site and the Phase 10 dark `--ink` engineering band.
 [Video study and StringTune](WEBSITE_REFERENCE_STUDY.md#video-motion-and-stringtune)
 
+| Reference context | Visual anchor (structure & scale only — use Marketing OS tokens) |
+|---|---|
+| **Hero audit (locked as-is)** — four external hero archetypes reviewed and declined so current Hero remains untouched | ![Reviewed hero archetypes audited and declined in favor of current Hero](references/hero-archetypes-audit.jpg) |
+| **Phase 9 dark closing wordmark scale** — Antimatter monumental footer typography rhythm | ![Antimatter monumental closing wordmark scale reference](references/antimatter-footer-wordmark.jpg) |
+| **Phase 9 dark footer cadence** — Arrakis quiet dark editorial footer links & spacing | ![Arrakis dark editorial footer close reference](references/arrakis-dark-close.jpg) |
+
 ### Placement decisions and remaining visual work — 18 November
 
 The confirmed placements are the pointer-local hero wordmark, primary console
@@ -553,6 +559,12 @@ interactive workflow diagram where toggling **One-shot (1)**, **Triage (2)**, or
 scoped **Agentic-Build** adaptation) gliding strictly onto the real pipeline
 stages that mode touches — pure DOM/SVG (`< 3 kB`), read-only, deterministic,
 and static under reduced motion.
+
+| Reference context | Visual anchor (recolor strictly to `--ink` / `--paper` / `--yellow`) |
+|---|---|
+| **Phases 6 & 7A–D progressive beat pacing** — numbered step ladder beside evolving visual (`Antimatter 00:07`) | ![Antimatter progressive step ladder beside visual](references/antimatter-step-ladder.jpg) |
+| **Phase 10 light-paper lead-in** — scroll-scrubbed statement dropping into `#how-its-built` (`Arrakis 00:21`) | ![Arrakis scroll-scrubbed platform lead-in on light paper](references/arrakis-platform-leadin.jpg) |
+| **Phase 10 dark `--ink` 3-column band** — single high-contrast architectural plate (`Arrakis 00:22`; zero blue glow, strictly `--ink`/`--paper`/`--yellow`) | ![Arrakis dark 3-column architectural band reference](references/arrakis-dark-architecture.jpg) |
 
 Phase 5 compares two 2D layouts of the same PR story using the actual field
 bindings. Review a start, a checkpoint and a result, along with missing data

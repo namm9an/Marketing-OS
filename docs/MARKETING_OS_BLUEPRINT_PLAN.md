@@ -1183,6 +1183,8 @@ or a concrete N/A reason. Absence of required work is not N/A.
 | Phase 7C Product Marketing | **Dual-Path Quote Comparator:** single brief splits left/right into Keep & Repair vs. Replace & Trade-in cards → supported quote/condition terms highlight while unsupported hype explicitly dims/strikes → recommendation converges. | No invented prices, absence claims, TCO or optimization; clickable `[01]–[03]` beats + `Play/Pause/Replay` + static fallback |
 | Phase 7D Field Events | **Format Filter & Stage Run-Sheet:** candidate local formats (`Trade booth` / `Live Q&A Clinic` / `Keynote pitch`) align against criteria → non-fitting formats dim while `Live Q&A Clinic` locks in `--yellow` → 3-beat run-of-show card expands. | No bookings/scheduling/budget execution; clickable `[01]–[03]` beats + `Play/Pause/Replay` + static fallback |
 
+![Progressive numbered step-ladder pacing reference (Antimatter 00:07) for Phases 6 and 7A-D clickable 01-03 beats beside an evolving 2D visual](references/antimatter-step-ladder.jpg)
+
 Each child reuses infrastructure and coherent artwork and playback controls,
 but researches and selects its own artifact, component and motion for the job.
 Record the source/reference, role meaning, behavior, palette, fallback and budget
@@ -1670,6 +1672,13 @@ or a concrete N/A reason. Absence of required work is not N/A.
   dark ASCII footer visual acceptance, and loading/failure/reduced-motion states
   pass the full gate.
 
+| Phase 9 beat / module scope | Visual reference (`docs/references/`) |
+|---|---|
+| **StringTune 6-module scope** (`01`, `02`, `03`, `05`, `08`, `010`; smoother OFF) | ![StringTune module catalog](references/stringtune-modules.png) |
+| **Beat 1 (`#introduction`)** — scroll-scrubbed contrast reveal (`Antimatter 00:01`) + light-paper stippled orbital ring & `[01]–[03]` anchors (`Arrakis 00:12`) | ![Antimatter intro word scrub](references/antimatter-intro-scrub.jpg) ![Arrakis stippled orbital ring](references/arrakis-stippled-orbit.jpg) |
+| **Beat 2 (`#agents`)** — reversible scroll unfold/gather entering Orbital Sphere (`Freeland 00:01–00:03`) | ![Freeland reversible card fold on scroll](references/freeland-card-fold.jpg) |
+| **Beat 4 (Closing Footer)** — monumental dark `--ink` wordmark scale & quiet dark footer rhythm (`Antimatter 00:14` + `Arrakis 00:25`, rendered as procedural Canvas2D ASCII-over-wave) | ![Antimatter monumental closing wordmark](references/antimatter-footer-wordmark.jpg) ![Arrakis dark editorial close](references/arrakis-dark-close.jpg) |
+
 <a id="f10--engineering-evidence-benchmarks-and-public-claim-audit"></a>
 
 <a id="phase-9-completion-contract"></a>
@@ -1792,6 +1801,11 @@ or a concrete N/A reason. Absence of required work is not N/A.
   or unsupported monitoring/rewriting/scheduling claims.
 - Exit: both audiences can navigate understandable value and inspectable evidence;
   real source links/content/long-value cases and full phase gate pass.
+
+| Phase 10 `#how-its-built` beat | Visual reference (recolor strictly to `--ink` / `--paper` / `--yellow`) |
+|---|---|
+| **Light-paper scroll-scrubbed lead-in** (`Arrakis 00:21`) dropping into `#how-its-built` | ![Arrakis scroll-scrubbed platform lead-in on light paper](references/arrakis-platform-leadin.jpg) |
+| **Crisp dark `--ink` 3-column architectural band** (`Arrakis 00:22`; zero blue glow, warm `--yellow` `StringSpotlight` at 6–10% + 1/2/5 Agentic-Build SVG cursors) | ![Arrakis dark 3-column architectural band reference](references/arrakis-dark-architecture.jpg) |
 
 <a id="f11--consolelogin-and-component-system-completion"></a>
 

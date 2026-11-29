@@ -923,13 +923,33 @@ The owner supplied three live desktop screen recordings (**Antimatter**, **Jaspe
 | **Jasper Freeland** (`freeland.framer.website`, 00:00–00:15) | `00:00 → 00:03` floating hero cards gather/fold smoothly into a compact centered stack on scroll; `00:04` scroll-scrubbed intro statement; `00:05–00:06` airy geometric pauses; `00:14` monumental full-width footer wordmark. | Reversible scroll-driven unfold/gather entering `#agents` into our existing 20-card Orbital Sphere (Phase 9); calm scroll-scrubbed `#introduction` (Phase 9); clean visual rhythm without wall-to-wall noise. |
 | **Arrakis** (`arrakis.tech`, 00:00–00:25) | Enterprise AI platform grammar: `00:10–00:14` light off-white/paper canvas with subtle interlocking stippled orbital geometry, `[01] / [02] / [03]` step anchors, and word-by-word reveal; `00:19–00:21` scroll-scrubbed light-paper platform lead-in; `00:22` single crisp dark high-contrast 3-column architectural plate; `00:25` clean dark typographic close. | Scroll-coupled stippled orbital ring & `[01]/[02]/[03]` progression in `#introduction` (Phase 9); scroll-scrubbed light-paper lead-in dropping into a single crisp dark `--ink` (`#050d09`) 3-column `#how-its-built` architectural band (Phase 10); dark `--ink` closing footer band trial (Phase 9). |
 
+#### Captured reference keyframes (`docs/references/`)
+
+*(Motion, cadence, and tonal-structure references only — never copy third-party greens, blues, botanicals, or copy. Always apply strictly in Marketing OS `--paper` `#e1e1d8`, `--ink` `#050d09`, and `--yellow` `#e7d78a`.)*
+
+| Beat & target phase | Visual reference |
+|---|---|
+| **Antimatter (`00:01`)** — scroll-scrubbed word-by-word contrast reveal (`#introduction`, Phase 9) | ![Antimatter scroll-scrubbed intro contrast reveal](references/antimatter-intro-scrub.jpg) |
+| **Antimatter (`00:07–00:08`)** — progressive `[01]–[04]` step ladder beside an evolving visual (Phases 6 & 7A–D instruments, Phase 10 `#how-its-built`) | ![Antimatter progressive numbered step ladder beside visual](references/antimatter-step-ladder.jpg) |
+| **Antimatter (`00:14`)** — monumental full-width closing wordmark (Phase 9 dark `--ink` procedural ASCII-over-wave footer trial) | ![Antimatter monumental closing wordmark](references/antimatter-footer-wordmark.jpg) |
+| **Jasper Freeland (`00:01 → 00:03`)** — reversible card unfold/gather on scroll (`#agents` Orbital Sphere entry/exit, Phase 9) | ![Jasper Freeland floating cards gathering on scroll](references/freeland-card-fold.jpg) |
+| **Jasper Freeland (`00:04`)** — calm scroll-scrubbed intro contrast reveal (`#introduction`, Phase 9) | ![Jasper Freeland scroll-scrubbed intro text](references/freeland-intro-scrub.jpg) |
+| **Arrakis (`00:12`)** — light-paper stippled interlocking orbital rings + `[01] / [02] / [03]` step anchors (`#introduction`, Phase 9) | ![Arrakis light-paper stippled orbital ring and numbered anchors](references/arrakis-stippled-orbit.jpg) |
+| **Arrakis (`00:21`)** — light-paper scroll-scrubbed platform lead-in dropping into engineering (`#how-its-built` lead-in, Phase 10) | ![Arrakis scroll-scrubbed platform lead-in on light paper](references/arrakis-platform-leadin.jpg) |
+| **Arrakis (`00:22`)** — single high-contrast dark 3-column architectural plate (`#how-its-built` dark `--ink` band, Phase 10; recolor strictly to `--ink`/`--paper`/`--yellow`, no blue glow) | ![Arrakis dark 3-column architectural plate](references/arrakis-dark-architecture.jpg) |
+| **Arrakis (`00:25`)** — crisp dark editorial footer close (Phase 9 dark `--ink` footer rhythm) | ![Arrakis dark editorial footer close](references/arrakis-dark-close.jpg) |
+
 ### Hero archetype review (locked 29 November)
 
 | Archetype reviewed | Disposition | Reason |
 |---|---|---|
 | Full-Bleed Hero / Gallery Hero / Split Hero / Wordmark Hero | **Keep current Hero untouched** | Owner confirmed the current Opening Hero (`Marketing Helper` + `VectorWordmark` + `Open console` + `Explore the agents` + `Example brief`) works well as-is; avoid redoing accepted hero work or duplicating our Orbital Sphere with a second hero gallery. |
 
+![Four reviewed hero archetypes (Full-Bleed, Gallery, Split, Wordmark) — audited 29 Nov and declined in favor of keeping current Hero untouched](references/hero-archetypes-audit.jpg)
+
 ### StringTune (`@fiddle-digital/string-tune`) module selection — Phase 9 / Phase 10
+
+![StringTune module catalog reference showing modules 01–016](references/stringtune-modules.png)
 
 Install `@fiddle-digital/string-tune` in Phase 9 M1 (referencing <https://tune.fiddle.digital/docs/modules/>) using **strict module-only registration** and keeping StringTune's own global smooth-scroller **disabled** so `Lenis` remains the sole scroll transport owner. Verify bundle budget (`<= 180 kB gzip`), offscreen/idle pause, and `prefers-reduced-motion: reduce` bypass before closing Phase 9.
 
