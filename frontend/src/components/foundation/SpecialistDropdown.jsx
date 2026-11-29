@@ -168,9 +168,8 @@ export function SpecialistDropdown({ id, labelId, value, disabledId, onChange, b
           aria-labelledby={labelId}
           onKeyDown={handleKeyDown}
         >
-          {SPECIALIST_GROUPS.map((group, groupIndex) => (
+          {SPECIALIST_GROUPS.map(group => (
             <div key={group.label} role="group" aria-label={group.label} className="comparison-dropdown-group">
-              {groupIndex > 0 && <div className="comparison-dropdown-sep" role="separator" />}
               <div className="comparison-dropdown-label" aria-hidden="true">{group.label}</div>
               {group.items.map(item => {
                 const Icon = item.icon;

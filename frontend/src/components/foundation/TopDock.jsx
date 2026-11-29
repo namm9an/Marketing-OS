@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMediaQuery } from '../../lib/useMediaQuery';
 import './topDock.css';
 
@@ -48,6 +48,47 @@ export function TopDock({ items, ariaLabel = 'Showcase', config = DEFAULT_CONFIG
     };
   }, [items]);
 
+  const startLoop = useCallback(() => {
+    const state = physicsRef.current;
+    if (reduced || state.frame !== null) return;
+
+    function tick() {
+      let settled = true;
+      const { proximity, spring, damping } = config;
+      for (let i = 0; i < state.nodes.length; i += 1) {
+        const node = state.nodes[i];
+        const center = state.centers[i] ?? 0;
+        let target = 0;
+        if (state.pointerX !== null) {
+          const dist = Math.abs(state.pointerX - center);
+          if (dist < proximity) {
+            target = Math.pow(Math.cos((dist / proximity) * (Math.PI / 2)), 1.5);
+          }
+        }
+        const force = (target - node.v) * spring;
+        node.vel = (node.vel + force) * damping;
+        node.v += node.vel;
+        if (node.v < 0) node.v = 0;
+        if (Math.abs(target - node.v) > 0.0015 || Math.abs(node.vel) > 0.0015) {
+          settled = false;
+        } else {
+          node.v = target;
+          node.vel = 0;
+        }
+        const el = itemRefs.current[i];
+        if (el) el.style.setProperty('--dock-p', node.v.toFixed(4));
+      }
+
+      if (settled) {
+        state.frame = null;
+        return;
+      }
+      state.frame = window.requestAnimationFrame(tick);
+    }
+
+    state.frame = window.requestAnimationFrame(tick);
+  }, [config, reduced]);
+
   useEffect(() => {
     const state = physicsRef.current;
     state.nodes = items.map(() => ({ v: 0, vel: 0 }));
@@ -90,7 +131,7 @@ export function TopDock({ items, ariaLabel = 'Showcase', config = DEFAULT_CONFIG
       stopLoop();
       resetStyles();
     };
-  }, [items, reduced]);
+  }, [items, reduced, startLoop]);
 
   function measureCenters() {
     physicsRef.current.centers = itemRefs.current.map(el => {
@@ -98,47 +139,6 @@ export function TopDock({ items, ariaLabel = 'Showcase', config = DEFAULT_CONFIG
       const rect = el.getBoundingClientRect();
       return rect.left + rect.width / 2;
     });
-  }
-
-  function startLoop() {
-    const state = physicsRef.current;
-    if (reduced || state.frame !== null) return;
-
-    function tick() {
-      let settled = true;
-      const { proximity, spring, damping } = config;
-      for (let i = 0; i < state.nodes.length; i += 1) {
-        const node = state.nodes[i];
-        const center = state.centers[i] ?? 0;
-        let target = 0;
-        if (state.pointerX !== null) {
-          const dist = Math.abs(state.pointerX - center);
-          if (dist < proximity) {
-            target = Math.pow(Math.cos((dist / proximity) * (Math.PI / 2)), 1.5);
-          }
-        }
-        const force = (target - node.v) * spring;
-        node.vel = (node.vel + force) * damping;
-        node.v += node.vel;
-        if (node.v < 0) node.v = 0;
-        if (Math.abs(target - node.v) > 0.0015 || Math.abs(node.vel) > 0.0015) {
-          settled = false;
-        } else {
-          node.v = target;
-          node.vel = 0;
-        }
-        const el = itemRefs.current[i];
-        if (el) el.style.setProperty('--dock-p', node.v.toFixed(4));
-      }
-
-      if (settled) {
-        state.frame = null;
-        return;
-      }
-      state.frame = window.requestAnimationFrame(tick);
-    }
-
-    state.frame = window.requestAnimationFrame(tick);
   }
 
   function handlePointerEnter(event) {

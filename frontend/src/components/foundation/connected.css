@@ -340,6 +340,7 @@ html:has(.connected-dossier[open]) { overflow: hidden; }
 .dossier-explain { margin-block-start: 24px; min-height: 44px; }
 .connected-explanation { border-top: 1px solid var(--rule); margin-top: 24px; padding-top: 16px; }
 .connected-explanation h3 { font-size: clamp(20px, 2vw, 30px); line-height: 1.15; scroll-margin-block: 6rem; }
+.connected-dossier .connected-explanation h3 { scroll-margin-block: 8px; }
 .connected-explanation button { margin-block-start: 16px; min-height: 44px; }
 .connected-explanation ol { margin-top: 12px; padding-inline-start: 1.4em; list-style: decimal; }
 .connected-explanation li + li { margin-top: 8px; }

@@ -64,6 +64,9 @@ test('keyboard opens the comparison explanation and Back returns focus to the sa
   const first = choice(page, 'First');
   await first.press('ArrowDown');
   await expect(first).toHaveAttribute('aria-expanded', 'true');
+  const expandedAudit = await new AxeBuilder({ page }).include('#results')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  expect(expandedAudit.violations).toEqual([]);
   await first.press('End');
   await first.press('Enter');
   await expect(first).toHaveAttribute('data-value', 'events');

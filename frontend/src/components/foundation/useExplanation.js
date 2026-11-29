@@ -59,7 +59,14 @@ export function useExplanation() {
   }, []);
 
   useLayoutEffect(() => {
-    if (stage) heading.current?.focus();
+    if (!stage) return;
+    const target = heading.current;
+    if (stage.agent === 'pr') {
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: 'start', behavior: 'instant' });
+    } else {
+      target?.focus();
+    }
   }, [stage]);
 
   const open = (agent, trigger, surface) => {
