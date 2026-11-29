@@ -909,3 +909,53 @@ return. Phase 9 carries purposeful depth through the accepted transitions.
 | [Pretext](https://github.com/chenglou/pretext) | Phase 11 M3 trial for multiline height estimation in long saved chat threads. Phase 12 verifies the chosen path across devices. | Compare estimated heights and scroll anchoring against the native DOM baseline. Measure layout time, visible jumps and console bundle cost. Check font readiness, zoom and accessible text. Production adoption follows the comparison. |
 | [Spark](https://github.com/sparkjsdev/spark) | Retain as a future candidate for a specific captured 3D object or environment. It renders Gaussian splats through Three.js. | An approved feature needs actual splat assets, an alternative image or DOM path and a measured device budget before introducing a new renderer. The current gallery has a CSS image projection. |
 | [Canvas UI](https://github.com/DavidHDev/canvas-ui) | Visual reference only. Use its examples to study composition and feedback. Skip GPU-heavy effects and keep the current local motion tools. | If a later scene needs similar visual feedback, start with an original DOM/CSS treatment. The repository publishes MIT + Commons Clause terms for its component source. |
+
+<a id="video-motion-and-stringtune"></a>
+## 7. Video motion study (Antimatter, Freeland, Arrakis), hero audit, and StringTune modules — 29 November
+
+The owner supplied three live desktop screen recordings (**Antimatter**, **Jasper Freeland**, and **Arrakis**), four hero archetype references, and the **StringTune** (`@fiddle-digital/string-tune`, <https://tune.fiddle.digital/docs/modules/>) module catalog to define the concrete motion grammar for Phases 6–10 without losing product clarity or redoing accepted Phase 3–5 work.
+
+### Observed motion grammar from the three recordings
+
+| Recording | Concrete beats observed | Marketing OS adaptation (owning phase) |
+|---|---|---|
+| **Antimatter** (`antimatter-studio.framer.website`, 00:00–00:14) | `00:01` scroll-scrubbed word-by-word contrast reveal on the intro statement; `00:06` bold numbered display rows (`01 Identity` / `02 Digital` / `03 Motion`); `00:07–00:08` progressive `01 → 04` step ladder beside an evolving visual diagram; `00:14` monumental edge-to-edge closing wordmark. | Scroll-scrubbed `#introduction` reveal (Phase 9); progressive `[01]–[03]` step mechanics inside all five role-specific 2D instruments (Phases 6 & 7A–D) and `#how-its-built` (Phase 10); monumental closing wordmark (Phase 9). |
+| **Jasper Freeland** (`freeland.framer.website`, 00:00–00:15) | `00:00 → 00:03` floating hero cards gather/fold smoothly into a compact centered stack on scroll; `00:04` scroll-scrubbed intro statement; `00:05–00:06` airy geometric pauses; `00:14` monumental full-width footer wordmark. | Reversible scroll-driven unfold/gather entering `#agents` into our existing 20-card Orbital Sphere (Phase 9); calm scroll-scrubbed `#introduction` (Phase 9); clean visual rhythm without wall-to-wall noise. |
+| **Arrakis** (`arrakis.tech`, 00:00–00:25) | Enterprise AI platform grammar: `00:10–00:14` light off-white/paper canvas with subtle interlocking stippled orbital geometry, `[01] / [02] / [03]` step anchors, and word-by-word reveal; `00:19–00:21` scroll-scrubbed light-paper platform lead-in; `00:22` single crisp dark high-contrast 3-column architectural plate; `00:25` clean dark typographic close. | Scroll-coupled stippled orbital ring & `[01]/[02]/[03]` progression in `#introduction` (Phase 9); scroll-scrubbed light-paper lead-in dropping into a single crisp dark `--ink` (`#050d09`) 3-column `#how-its-built` architectural band (Phase 10); dark `--ink` closing footer band trial (Phase 9). |
+
+### Hero archetype review (locked 29 November)
+
+| Archetype reviewed | Disposition | Reason |
+|---|---|---|
+| Full-Bleed Hero / Gallery Hero / Split Hero / Wordmark Hero | **Keep current Hero untouched** | Owner confirmed the current Opening Hero (`Marketing Helper` + `VectorWordmark` + `Open console` + `Explore the agents` + `Example brief`) works well as-is; avoid redoing accepted hero work or duplicating our Orbital Sphere with a second hero gallery. |
+
+### StringTune (`@fiddle-digital/string-tune`) module selection — Phase 9 / Phase 10
+
+Install `@fiddle-digital/string-tune` in Phase 9 M1 (referencing <https://tune.fiddle.digital/docs/modules/>) using **strict module-only registration** and keeping StringTune's own global smooth-scroller **disabled** so `Lenis` remains the sole scroll transport owner. Verify bundle budget (`<= 180 kB gzip`), offscreen/idle pause, and `prefers-reduced-motion: reduce` bypass before closing Phase 9.
+
+| StringTune module | Decision | Exact Marketing OS placement & boundary |
+|---|---|---|
+| `03. PROGRESS` (`StringProgress`) | **ADOPT (Phase 9)** | Drives `--string-progress` (`0..1`) for `#introduction` word scrub, scroll-coupled stippled orbital ring, `[01]/[02]/[03]` step highlights, and `#agents` reversible Orbital Sphere unfold/gather. |
+| `010. SPLIT` (`StringSplit`) | **ADOPT (Phase 9/10)** | Kerning-safe word/line splitting for `#introduction` and `#how-its-built` scroll-scrubbed headings while preserving accessible DOM text. |
+| `01. REVEAL ON SCROLL` (`StringReveal`) | **ADOPT (Phase 9/10)** | Clean one-time entrances for `#results` columns, `#how-its-built` architectural band, and case preview rows. |
+| `02. PARALLAX` (`StringParallax`) & `05. GLIDE` (`StringGlide`) | **ADOPT SCOPED (Phase 9/10)** | Element-level subtle scroll inertia (15–28px) ONLY on `#introduction` ring/ladder and `#how-its-built` column arrivals; NEVER on `window` scroll (Lenis owns scroll) and NEVER on `#results` subgrid comparison text. |
+| `08. SPOTLIGHT` (`StringSpotlight`) | **ADOPT SCOPED (Phase 10)** | Whisper-subtle warm `--yellow` (`#e7d78a` at ~8–10% alpha) pointer spotlight strictly inside the dark `--ink` (`#050d09`) `#how-its-built` architectural plate; never on light paper. |
+| `04. LERP`, `06. CURSOR`, `07. MAGNETIC`, `09. IMPULSE`, `011–013. FORM VALIDATION`, `014–015. TRACKERS` | **SKIP** | Conflicts with Lenis (`Lerp`), conflicts with `SpiderWrap` + `InteractiveButton` (`Magnetic`), off-brand jitter (`Impulse`/`Cursor`), or redundant with React/server forms and no-debug-HUD rules. |
+| `016. SEQUENCE` (`StringSequence`) | **INSPECT ONLY** | Phase 6 & 7A–D role explanations require explicit `Play / Pause / Replay / Close` and latest-intent cancellation on a deterministic elapsed-time React clock rather than scroll coupling. |
+
+### Kinetic & WebGL concept evaluation — 29 November
+
+The owner supplied ten creative-dev / WebGL interaction concepts for research against Marketing Helper's multi-agent purpose, warm paper/ink/yellow palette, cross-browser reliability, and `<= 180 kB gzip` / 60 fps laptop budget. Two are adapted cleanly into scoped DOM/SVG/CSS craft; eight are explicitly set aside so they are not re-proposed later.
+
+| Concept reviewed | Disposition | Technical & product rationale |
+|---|---|---|
+| **Agentic build** *(swarm of cursors building on scroll)* | **ADAPT SCOPED (Phase 10)** | Do not animate a full-page cursor swarm hiding arrival copy (`A02`). Instead, adapt inside **Phase 10's `#how-its-built` interactive architecture diagram**: toggling `One-shot (1)`, `Triage (2)`, or `Digest (5)` animates **1, 2, or 5 labelled SVG specialist cursors** (matching `VectorWordmark`'s drafting language) gliding onto *only* the real pipeline nodes that mode touches (Shared sources → Isolated context → Human review gate). Pure DOM/SVG (`< 3 kB`), read-only, deterministic, static under reduced motion. |
+| **Clip-path reveal** *(thin-line mask growing to full screen)* | **ADAPT SCOPED (Phases 9–10)** | Never mask the Hero on initial arrival (breaks Doherty threshold and `A02`). Instead, pair CSS `clip-path: inset(...)` with `StringProgress` (`M18`) as a reversible scroll-scrubbed framing aperture entering the **Phase 10 dark `--ink` `#how-its-built` band** and **Phase 9 dark ASCII footer**; stop holds, reverse retraces, full open under reduced motion. |
+| **3D page flythrough** *(Chrome HTML-in-Canvas `drawElementImage`)* | **SKIP (watch list)** | Chromium-only Origin Trial / experimental flag (`#canvas-draw-element`, targeting Chrome ~157); **unsupported in Firefox and Safari** as of late 2026. Tilting a reading page into 3D also conflicts with `V07`. |
+| **Fluid simulation liquid cursor reveal** | **SKIP** | Full WebGL Navier-Stokes ping-pong framebuffers cost `6–8 ms`/frame GPU with `HALF_FLOAT` mobile caveats and introduce a wet/liquid aesthetic foreign to crisp paper/dither drafting. `VectorWordmark`, `SpiderWrap`, and the Phase 9 ASCII-over-wave footer already cover tactile pointer craft. |
+| **Particle disintegration** *(150k GPGPU particles)* | **SKIP** | Requires WebGL2 GPGPU float textures or WebGPU compute, stresses integrated laptop GPUs (`1366×768` target), and has no semantic tie to marketing strategy. Phase 3 dithering + Phase 9 Canvas2D ASCII-over-wave cover dot/pixel craft cleanly. |
+| **Genie scroll** *(macOS pinch on scroll, snap back on stop)* | **SKIP** | True geometric pinching requires WebGL DOM texturing (blurry/inaccessible) or heavy displacement filters, and elastic snapping fights editorial calm (`M14`). Phase 9's reversible sphere unfold and subtle `StringGlide` keep DOM copy crisp. |
+| **3D product flip** *(scroll spins 3D model & swaps label)* | **SKIP** | No physical hardware `.glb` asset; live 3D meshes stay deferred (`DESIGN_AND_LAYOUT.md §6`). Phase 7C's **Dual-Path Quote Comparator** handles purposeful A/B comparison in crisp 2D DOM, and `OrbitSphere` tiles already support front/rear states. |
+| **Hyperspace tunnel** *(scroll warp-speed media tunnel)* | **SKIP** | Violates `V07` (no endless scroll tunnel), risks vestibular discomfort, and stretches evidence past readability. |
+| **Object click momentum** *(physics knock-around + click color swap)* | **SKIP** | Moving hit targets degrade Fitts's Law (`P14`), and arbitrary click color changes violate `--yellow`'s semantic role (`U11`). `TopDock` spring physics and `OrbitSphere` drag inertia already supply restrained weight. |
+| **Cylinder carousel** *(cards on tilted 3D cylinder)* | **SKIP (redundant)** | Duplicates our accepted 20-tile **Orbital Sphere** (`#agents`), which is more distinctive and interactive. |

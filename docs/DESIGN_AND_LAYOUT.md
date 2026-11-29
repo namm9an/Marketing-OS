@@ -228,6 +228,25 @@ browser support and the composition at implementation:
 
 Local research snapshots: `/workspace/reviews/css-technique-research/`.
 
+### Practical UI craft & typography register — 29 November (`D01–D12`)
+
+Audited 20 practical interface-design rules supplied by the owner against our live stylesheets (`connected.css`, `foundation.css`, `interactiveButton.css`, `specialistComparison.css`, `topDock.css`, `index.css`). Keep the twelve concrete guardrails below across Phases 6–11; two generic SaaS rules are deliberately adapted so they do not break our warm palette or accessibility targets.
+
+| ID | Rule | Marketing OS application & owning phases |
+|---|---|---|
+| D01 | **Left-align long paragraphs; regular body weight (`400`)** | Keep body prose left-aligned (`39ch–54ch`) at regular `400` weight so `650–700` headlines and key callouts retain crisp contrast (all phases; tighten supporting copy in Phases 6–11). |
+| D02 | **Tighter headline line-height; stacked spacing scaled to smaller text** | Maintain display/heading line-height at `0.95–1.2` vs body `1.5–1.65`, and size stacked text gaps proportionally to the smaller line's height (e.g., `16–24px` under `h2/h3`) so pairings lock together cleanly. |
+| D03 | **Heading proximity: more space above than below** | Give every subsection heading (`Purpose`, `Brief`, `Result`, instrument beats, dark `#how-its-built` column headings) noticeably more top margin than bottom margin so each heading visually attaches to its own block (`U08`). |
+| D04 | **Align mixed text sizes on the baseline** | Use `align-items: baseline` (rather than `center`) wherever display headings, `[01]–[03]` mono indices, and smaller labels or metadata share a horizontal row (Phases 6–10 instruments and `#how-its-built`). |
+| D05 | **Sentence-case labels & action-specific button copy** | Write navigation, section labels, dropdown group headers, and buttons in sentence case (`S17`) and name exact outcomes (`Run specialist`, `Approve recommendation`, `Compare two specialists` — never generic `Submit`). |
+| D06 | **Consistent warm hue across neutrals; no cool blue-gray tint** | Preserve warm off-white paper (`#e1e1d8`) and green-tinted near-black ink (`#050d09`) with consistent warm hue across shades (`C03`/`S07`). **Adapted:** do *not* tint gray blue on warm paper; in **Phase 11**, migrate the Console's legacy cool slate grays (`#4A505C` / `#6E7685` in `index.css`) into the warm `--ink` / `--brown` system (`U05`). |
+| D07 | **Tone down brand accents inside dark `--ink` bands** | Inside the Phase 9 dark ASCII footer and Phase 10 dark `#how-its-built` band (`#050d09`), keep muted `--yellow` (`#e7d78a`) to restrained structural accents (indices, hairlines, `6–10%` `StringSpotlight`, sparse wave crests) rather than large bright fills. |
+| D08 | **Horizontal > vertical button padding; preserve `44–46px` touch targets** | Maintain generous horizontal padding (`~2:1` inline vs block) on pills and buttons. **Adapted:** keep legible `14–16px` button copy inside `44–46px` accessible touch targets (`P14`/`P15`) rather than forcing literal 50%-height `22px` button text. |
+| D09 | **Layered soft shadow on elevated drawers; keep crisp offset ink stamps on controls** | Retain intentional tactile offset ink borders (`2px 2px 0 var(--ink)`) on buttons/docks/dropdowns; where a soft elevation shadow is used (such as `.connected-dossier`), layer subtle contact + ambient shadows instead of one heavy diffuse shadow. |
+| D10 | **Right-align numbers in tables with `tabular-nums`** | Pair `text-align: right` with `font-variant-numeric: tabular-nums` (`U18`) for numeric columns in Phase 10 evidence summaries and Phase 11 Console history/metrics tables. |
+| D11 | **Every empty state includes a clear next CTA** | Blank Comparison slots and empty Console views (empty History, empty Chat, no pending review) must include a direct labelled action (`Select a specialist`, `Load example brief`, `Run your first brief`) rather than a dead empty box (`U19`). |
+| D12 | **Form discipline & Peak-End closing CTA scale** | In **Phase 11 Console & Login**, always place persistent visible `<label>` elements above inputs (never placeholder-only) and spatially separate destructive controls (`Delete`, `Clear`, `Reject`, `Logout`) from primary `Save / Run / Approve` buttons. In **Phase 9**, keep Hero buttons balanced at `46px` under the wordmark, but give the closing dark-footer Console CTA extra presence (`54–58px`, `--yellow` on `--ink`) to anchor the **Peak-End** close (`P25`). |
+
 ## 6. Sitewide architecture and component system
 
 Use semantic React content and controls, spatial DOM/CSS cards, original
@@ -423,18 +442,23 @@ during asset failure or reduced motion. Verify reuse terms for both components.
 ### Navigation and footer
 
 Keep **Agents**, **Results** and **How it’s built** visible in the desktop
-header and keep **Open console** visible. The M1 storyboard established
-the direct-link choice. Use stable targets, a short hover underline, visible
-focus and resting labels across the header, Spider and agent cards. Phase 9
-carries that header through the finished page and verifies link and focus
-destinations. [Navigation and hover research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
+header inside the spring-physics `TopDock` capsule and keep **Open console**
+visible (with `InteractiveButton` fill sweep and `SpiderWrap` on primary,
+secondary, agent picker and comparison `How it works` actions; current Hero
+composition locked as-is on 29 November). Phase 9 carries that header through
+the finished page and verifies link and focus destinations.
+[Navigation and hover research](WEBSITE_REFERENCE_STUDY.md#phase-motion-and-case-study-research)
 
-The closing follows Strata's functional hierarchy in our own layout: **Bring
-a brief**, a real console action, an oversized dot-matrix rendering of our
-name and a short set of useful links. The dot wordmark is a separate footer
-visual with a static equivalent, distinct from the pointer-sensitive hero
-wordmark. Phase 9 owns its production composition and continuity. Use the
-existing dither and ink/paper palette through the close.
+**Closing footer (revised 29 November):** keep **Bring a brief**, the real
+**Open console** action and useful links, anchored by a **monumental dark
+`--ink` (`#050d09`) Procedural ASCII-over-Wave Footer Wordmark** (`Marketing
+Helper` formed by crisp `--paper` / `--yellow` ASCII density glyphs `· : + × # █`
+over a lightweight procedural Canvas2D wave field with local pointer rippling,
+0 MB raw video file, automatic offscreen sleep and a crisp solid-typography
+static fallback under `prefers-reduced-motion: reduce`). Phase 9 builds and
+visually trials this dark closing band to verify how it corresponds with the
+continuous light paper site and the Phase 10 dark `--ink` engineering band.
+[Video study and StringTune](WEBSITE_REFERENCE_STUDY.md#video-motion-and-stringtune)
 
 ### Placement decisions and remaining visual work — 18 November
 
@@ -505,13 +529,30 @@ selected role's explanation within the shared stage. Use paper, ink and yellow
 consistently. Show a useful result in readable DOM, with a static version of
 each explanation and one active playback at a time.
 
-| Role and phase | Visual candidate to validate | Meaning the visitor should get |
+| Role and phase | Named 2D instrument & visual composition (revised 29 Nov) | Meaning the visitor should get |
 |---|---|---|
-| PR & Policy, Phases 5–6 | A claim and its evidence meet a labelled checkpoint. A review branch and result appear in distinct rows | Understand the risk and who makes the human decision |
-| Branding, Phase 7A | Show brief and evidence alongside a selected positioning line | See how the audience and differentiator inform the wording |
-| Social Community, Phase 7B | Reveal a supplied signal beside the suggested post or response outline | See what the signal supports and the recommended response |
-| Product Marketing, Phase 7C | Align a supported comparison row with the product message it informs | Connect the exact fact and units to a practical claim |
-| Field Events, Phase 7D | Compare published agendas and event formats, then highlight the positioning recommendation | See the evidence behind the suggested audience, format or topic |
+| PR & Policy, Phases 5–6 | **Redline Claim Inspector:** proposed claim enters → animated SVG drafting tether connects cited FTC guidance directly onto `"zero-waste"` with a `--yellow` redline bracket → track visibly forks into two parallel rails (upper: safe revised wording; lower: separate Human Review Gate). | Understand the exact claim risk, its cited guidance, and why human review stays separate from memory admission |
+| Branding, Phase 7A | **Positioning Axis Lock:** 2D drafting coordinate field (visual sibling of `VectorWordmark`) → brief & audience pins land → trade-off vectors draw out (`generic hype` dims; `repair-first transparency` locks into the `--yellow` quadrant with crosshair coordinates) → expands into the final positioning line. | See how audience and differentiator trade-offs lock the positioning wording |
+| Social Community, Phase 7B | **Signal-to-Checklist Storyboard:** supplied audience question card slides in on the left → three actionable checklist cards (`01 Back up` → `02 Wipe personal data` → `03 Ask about batteries`) fan out in staggered cadence with crisp checkmarks → compacts into the community post angle. | See what the supplied community question supports and how the checklist builds the post |
+| Product Marketing, Phase 7C | **Dual-Path Quote Comparator:** single brief splits cleanly left & right into two synchronized evidence cards (`Keep & Repair` vs. `Replace & Trade-in`) → supported quote/condition terms highlight while unsupported hype (`no invented savings`, `no turnaround promise`) dims/strikes → converges into the recommendation. | Connect exact supported options and guardrails directly to the customer message |
+| Field Events, Phase 7D | **Format Filter & Stage Run-Sheet:** candidate local formats (`Trade booth` / `Live Q&A Clinic` / `Keynote pitch`) align against brief criteria → non-fitting formats dim while `Live Q&A Clinic` locks in `--yellow` → expands into a crisp 3-beat run-of-show card. | See why the chosen live format fits the audience and what the session actually covers |
+
+### High-contrast `#how-its-built` engineering band — Phase 10 (29 November)
+
+Following Arrakis (`00:19–00:22`) and Antimatter (`00:06–00:08`), Phase 10
+pairs a light-paper scroll-scrubbed lead-in heading with **one crisp dark
+`--ink` (`#050d09`) 3-column architectural band** (`[01] Shared sources` ·
+`[02] Separate specialist contexts` · `[03] Human review`) using strictly our
+existing `--ink`, `--paper` and `--yellow` tokens (not a sitewide dark theme),
+entering via a reversible scroll-scrubbed CSS `clip-path: inset(...)` aperture
+(`M18`, instant open under reduced motion), enhanced with a whisper-subtle warm
+`--yellow` (`6–10%` alpha, `D07`) border/surface `StringSpotlight` on desktop
+pointer hover, baseline-aligned `[01]–[03]` headings (`D04`), and an inspectable
+interactive workflow diagram where toggling **One-shot (1)**, **Triage (2)**, or
+**Digest (5)** animates **1, 2, or 5 labelled SVG specialist cursors** (our
+scoped **Agentic-Build** adaptation) gliding strictly onto the real pipeline
+stages that mode touches — pure DOM/SVG (`< 3 kB`), read-only, deterministic,
+and static under reduced motion.
 
 Phase 5 compares two 2D layouts of the same PR story using the actual field
 bindings. Review a start, a checkpoint and a result, along with missing data
@@ -580,7 +621,7 @@ The trend list supports that story; it does not replace it or mandate a library.
 | ID | Original trend | Research disposition |
 |---|---|---|
 | T01 | Dithering | OWNER CONFIRMED: retain the Phase 3 treatment sitewide. Review its compositing alongside any graphite and preserve crisp evidence text/charts |
-| T02 | ASCII over video | Set aside; obscures readable product footage |
+| T02 | ASCII over video | REVISED (29 Nov): raw `.mp4` video remains excluded, replaced by a lightweight **Procedural Canvas2D ASCII-over-Wave Footer Wordmark** inside a dark `--ink` (`#050d09`) closing band (Phase 9 visual trial; 0 MB video, static solid-type reduced-motion fallback) |
 | T03 | Infinite canvases | Set aside for the core journey; reconsider only for a demonstrated graph-exploration need |
 | T04 | Disco logos | Set aside; stable readable identity takes priority |
 | T05 | Renaissance branding | OWNER REJECTED: does not fit the existing chosen direction; do not reintroduce as a branding/composition recommendation |
@@ -657,7 +698,7 @@ The original heading said 20, but its list contains 19 entries. Preserve those e
 - [ ] S11 No fake code breadcrumbs or terminal paths.
 - [ ] S12 No purposeless section numbering; explain retained agent identifiers/navigation.
 - [ ] S13 No redundant eyebrows.
-- [ ] S14 No decorative ASCII images.
+- [ ] S14 No decorative ASCII images on reading or product-content surfaces (owner-approved scoped exception, 29 Nov: Phase 9 procedural Canvas2D ASCII-over-wave closing footer wordmark with static fallback).
 - [ ] S15 No arbitrary squircle styling.
 - [ ] S16 No excessive monofonts.
 - [ ] S17 No long, unreadable all-caps subtitles.
@@ -771,6 +812,7 @@ later results and §§1–13 above. Original logs are retained for provenance.
 
 | Date | Decision | Source / status |
 |---|---|---|
+| 2026-11-29 | Owner locks ascending Phases 6–10 motion direction, scoped StringTune, dark footer/engineering anchors, kinetic concept audit, UI craft `D01–D12`, and `P22–P25` | Current Hero locked as-is; 5 bespoke 2D agent instruments (Phases 6 & 7A–D); selective `@fiddle-digital/string-tune` (6 modules, Lenis sole scroll owner) + dark `--ink` procedural ASCII-over-wave footer trial + Peak-End CTA (Phase 9); dark `--ink` `#how-its-built` band with `clip-path` aperture, `--yellow` `StringSpotlight`, and scoped Agentic-Build 1/2/5-agent SVG cursors (Phase 10); 8 heavy WebGL/physics concepts explicitly set aside; `D01–D12` craft rules and `P22–P25` principles added. |
 | 2026-11-18 | Owner confirms motion scope | Pointer-only hero, native clockwise orbit and sitewide dithering. Trial section glides, animated navigation and hover. Use role-specific 2D explanations and concise, source-linked real-company cases. |
 | 2026-11-17 | Research ten additional CSS/design tips and deduplicate existing rules | C01–C10 in §5: retain/refine geometry, icon weight, border/colour and viewport checks; masks/blur/gradients/multiply remain conditional; dark-theme elevation is out of scope. Technical dispositions under the research request, not new aesthetic/implementation approval |
 | 2026-11-17 | Owner agrees centred arrival → central agent stage, coordinated scroll and stable direct-entry CTA | Supplied wireframes 3 → 1; wireframe 2 is supporting reference. “Explore the agents” primary, “Open console” secondary; paper/ink/yellow roles retained. Revise Phase 3 visuals, preserve Phase 1/Phase 2 and functional Phase 3 work; storyboard review precedes replacement animation. Blueprint §18 |
@@ -828,6 +870,10 @@ Apply the following to the comparison feature and console:
 | Postel's law | Accommodate harmless human-input formatting and explain recoverable errors, while preserving strict server contracts | Test whitespace/empty/invalid input, server error messages, and unchanged invalid-type/schema rejection. Never coerce unsafe input or accept malformed model results to be “forgiving” |
 | Jakob's law | Preserve familiar comparison selection, tabs, close/back behaviour, and standard form controls around the new 3D scenes | Keyboard/focus and browser-history journeys behave predictably; no bespoke gesture is required for an essential action |
 | Frequency of use | Keep likely repeat actions such as changing an agent, replaying, and submitting a console task convenient | Observe representative tasks before asserting which actions are frequent; no telemetry collection is authorized merely by this principle |
+| Origin awareness (`P22`) | Popovers, dropdowns, inline 2D stages, and drawers originate visually from the control or card that summoned them (`transform-origin` + directional entry) | Inspect `SpecialistDropdown`, `How it works` stage handoff, and dossier open/close so spatial origin stays clear without detached center-fades (`M11`/`M12`/`M13`) |
+| Interruptible motion (`P23`) | Every scroll scrub, button hover, drawer transition, and Phase 6–7D instrument immediately yields to newer user input without queuing or lock-out | Rapidly switch agents, reverse scroll, close mid-load/mid-play, or hit Escape/Back and verify latest intent wins cleanly (`A05`/`A06`/`A14`) |
+| Von Restorff effect (`P24`) | Reserve visual contrast so rare elements command instant attention and memory | Keep `--yellow` strictly for primary CTA, active selection, redline flag, and winning format; limit dark `--ink` architectural surfaces strictly to `#how-its-built` and the closing footer (`U07`/`U10`/`U11`) |
+| Peak-End rule (`P25`) | Invest signature craft where visitors remember the experience most: its interactive peaks and its closing frame | Review the Orbital Sphere + Phase 6–7D 2D instruments (peaks) alongside the Phase 9 dark procedural ASCII-over-wave footer + prominent `54–58px` Console CTA (end) as one coherent arc |
 
 Apply **recognition over recall** and proximity in Phase 4 by keeping both agent
 names and their selected states visible through replacement, disclosure and

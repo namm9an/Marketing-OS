@@ -1071,23 +1071,31 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 </details>
 
-### Phase 6 — animate and review the PR pilot
+### Phase 6 — animate and review the PR pilot (*Redline Claim Inspector*)
 
-- Animate the F05-approved poses with an elapsed-time playback clock distinct
-  from gallery scroll. The dossier’s **How it works** action starts the reviewed explanation;
-  play/pause/replay/close remain usable and completion holds a useful result.
-- Use selective anticipation/arcs/settle where material/story justify them, not
+- **Pre-Phase-6 hygiene (M1 start):** clear the two open `0c12db8` verification
+  findings (`TopDock.jsx` ESLint missing `startLoop` dependency and
+  `SpecialistDropdown.jsx` Axe `role="separator"` inside `listbox`).
+- Animate the F05-approved **Claim markup** stills into the **Redline Claim
+  Inspector** on an elapsed-time playback clock distinct from gallery scroll:
+  Beat 1 proposed claim enters → Beat 2 animated SVG drafting tether links the
+  cited FTC Green Guides evidence onto `"zero-waste"` with a `--yellow` redline
+  bracket → Beat 3 forked two-rail governance track separates the safe revised
+  wording (upper rail) from the explicit **Human Review Gate** (lower rail).
+  Provide accessible `Play / Pause / Replay / Close` plus clickable beats
+  (`[01] [02] [03]`); completion holds the readable final state.
+- Use selective anticipation/arcs/settle where story justifies them, not
   generic bouncing. Keep real output readable without watching playback.
 - Verify switching/close during load or play, latest-intent cancellation, runtime
-  reduced motion, missing evidence, no-GL/failure and one active scene. Playback
-  never generates, reviews or writes memory; actual review stays server-owned.
+  reduced motion (static Phase 5 poster), missing evidence, and one active scene.
+  Playback never generates, reviews or writes memory; actual review stays server-owned.
 - Exit: actual motion/meaning accepted by owner, measured limits recorded and all
-  common gates pass before building another specialist.
+  common gates pass before building Phase 7A.
 
 <a id="f07--remaining-four-agents-independently-verified"></a>
 
 <a id="phase-6-completion-contract"></a>
-#### Phase 6 completion contract — revision 1, 18 November
+#### Phase 6 completion contract — revision 2, 29 November
 
 Standing owner instructions and the complete §5/§11 loop apply to this phase.
 Read this scope, D §3, §6–§8, §11–§13 and A §3–§8, §10–§12, §14–§16, plus this phase's entries in the all-phase design
@@ -1097,13 +1105,14 @@ reverification. Each required item needs current evidence before a new closure.
 
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
-| P6-01 | Animate the F05-approved poses with an elapsed-time playback clock distinct from gallery scroll. Explicit scene activation starts the reviewed explanation; play/pause/replay/close remain usable and completion holds a useful result. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P6-00 | Resolve the two open `0c12db8` findings (`TopDock.jsx` lint hook dep + `SpecialistDropdown.jsx` Axe `role="separator"` inside `listbox`) before closing Phase 6. | D §11/§13; A §10/§12 | Clean ESLint pass + clean Axe expanded dropdown audit | OPEN |
+| P6-01 | Animate the F05-approved Claim markup into the **Redline Claim Inspector** (claim entry → SVG drafting tether from FTC guidance to `"zero-waste"` redline → forked two-rail governance track separating revised wording from Human Review Gate) with `Play / Pause / Replay / Close` and clickable beats (`[01]–[03]`). | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P6-02 | Use selective anticipation, arcs and settle to clarify the 2D explanation. Apply Stageshow’s rehearsal to the M2 playback and M4 review. Keep real output readable without playback. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Review a desktop and narrow recording, the useful reduced-motion poster and the replay or close transition, then run the full phase loop | OPEN |
 | P6-03 | Verify switching/close during load or play, latest-intent cancellation, runtime reduced motion, missing evidence, no-GL/failure and one active scene. Playback never generates, reviews or writes memory; actual review stays server-owned. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P6-04 | Exit: actual motion/meaning accepted by owner, measured limits recorded and all common gates pass before building another specialist. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P6-04 | Exit: actual motion/meaning accepted by owner, measured limits recorded and all common gates pass before building Phase 7A. | D §3, §6–§8, §11–§13; A §3–§8, §10–§12, §14–§16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P6-D | Preserve the accepted pilot/art/UI identity and truthful useful result; risk and review routes readable without motion; check every design item. | D §3, §6–§8, §11–§13 | Rendered/spec evidence + all 39 rows below, V/C dispositions | OPEN |
-| P6-M | Elapsed-time play/pause/replay/close, purposeful anticipation/arcs/settle, held final result, latest-intent cancellation and one active scene. | A §3–§8, §10–§12, §14–§16 | Real state/motion/failure evidence + applicable A/M/P dispositions | OPEN |
-| P6-V | Actual owner motion review, mid-load/play close/switch/preference/failure tests, replay read-only and full gate. | §5/§11 and both counterpart files | Exact final revision, audit/fixes/re-audit, code review/fixes, tests and acceptance | OPEN |
+| P6-M | Elapsed-time play/pause/replay/close + clickable beats, SVG tether + forked governance rails, purposeful anticipation/settle, held final result, latest-intent cancellation and one active scene. | A §3–§8, §10–§12, §14–§16 | Real state/motion/failure evidence + applicable A/M/P dispositions | OPEN |
+| P6-V | Actual owner motion review, mid-load/play close/switch/preference/failure tests, replay read-only, clean lint/Axe and full gate. | §5/§11 and both counterpart files | Exact final revision, audit/fixes/re-audit, code review/fixes, tests and acceptance | OPEN |
 
 Phase 6 uses Ponytail for implementation, Hallmark/build-design within the
 owner's actual custom design/evidence, and scoped React specialist support where
@@ -1167,12 +1176,12 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 ### Phase 7 — remaining four agents, independently verified
 
-| Child | Distinct artifact/story to develop | Boundary / independent exit |
+| Child | Named 2D instrument & motion sequence (revised 29 Nov) | Boundary / independent exit |
 |---|---|---|
-| Phase 7A Branding | Brief/evidence composed into positioning output | No invented evidence ranking or hidden reasoning |
-| Phase 7B Social Community | Supplied signal/context becomes editorial recommendation | No scraping/live listening/sentiment/posting claims |
-| Phase 7C Product Marketing | Exact supported facts/units align with output | No invented prices, absence claims, TCO or optimization |
-| Phase 7D Field Events | Brief/context become a field-activity recommendation | No bookings/scheduling/budget execution |
+| Phase 7A Branding | **Positioning Axis Lock:** 2D drafting coordinate field → brief/audience pins land → trade-off vectors lock repair-first transparency into `--yellow` crosshair quadrant → positioning headline expands. | No invented evidence ranking or hidden reasoning; clickable `[01]–[03]` beats + `Play/Pause/Replay` + static fallback |
+| Phase 7B Social Community | **Signal-to-Checklist Storyboard:** supplied audience question enters left → 3 actionable checklist cards (`Back up`, `Wipe personal data`, `Ask about batteries`) fan out in staggered cadence with tick marks → compacts into community post angle. | No scraping/live listening/sentiment/posting claims; clickable `[01]–[03]` beats + `Play/Pause/Replay` + static fallback |
+| Phase 7C Product Marketing | **Dual-Path Quote Comparator:** single brief splits left/right into Keep & Repair vs. Replace & Trade-in cards → supported quote/condition terms highlight while unsupported hype explicitly dims/strikes → recommendation converges. | No invented prices, absence claims, TCO or optimization; clickable `[01]–[03]` beats + `Play/Pause/Replay` + static fallback |
+| Phase 7D Field Events | **Format Filter & Stage Run-Sheet:** candidate local formats (`Trade booth` / `Live Q&A Clinic` / `Keynote pitch`) align against criteria → non-fitting formats dim while `Live Q&A Clinic` locks in `--yellow` → 3-beat run-of-show card expands. | No bookings/scheduling/budget execution; clickable `[01]–[03]` beats + `Play/Pause/Replay` + static fallback |
 
 Each child reuses infrastructure and coherent artwork and playback controls,
 but researches and selects its own artifact, component and motion for the job.
@@ -1622,46 +1631,65 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 </details>
 
-### Phase 9 — production-wide choreography and navigation
+### Phase 9 — production-wide choreography and navigation *(revised 29 Nov)*
 
-- Extend the already reviewed Phase 3 opening/gallery into completed comparison,
-  role-specific explanations and inspection/console routes. Core motion does not first
-  arrive here. Keep one original identity, section-local progress and normal
-  flow between suitable stages. Carry the original dither throughout. Finish
-  the accepted Phase 3 same-page glides, header and hover behavior. Check native
-  scroll release, direct section links, pointer transitions and focus return.
-- Connect the gallery exit to a changing workflow panel, one featured result,
-  concise case previews and the **Bring a brief** closing action with the
-  original dot-matrix wordmark. Use ordinary flow between the bounded effects.
-- Replace inherited deck constants intentionally using reviewed actual geometry;
-  old 600vh/0.06/0.13/0.15/arrival values describe history, not requirements.
-  Do not restore stack-only discovery against the newer clockwise choice.
+- Keep the accepted Hero untouched (`Marketing Helper` + `VectorWordmark` +
+  `Open console` + `Explore the agents` + `Example brief`), the spring `TopDock`,
+  `InteractiveButton` + `SpiderWrap`, and existing Phase 3 dither throughout.
+- Install and selectively register **`@fiddle-digital/string-tune`**
+  (<https://tune.fiddle.digital/docs/modules/>) using ONLY `StringProgress`,
+  `StringSplit`, `StringReveal`, and scoped element-level `StringParallax` /
+  `StringGlide` — keeping StringTune's own scroll-smoother **OFF** so `Lenis`
+  remains the sole scroll transport owner. Measure bundle cost (`<= 180 kB gzip`),
+  offscreen/idle sleep, and `prefers-reduced-motion: reduce` static bypass.
+- **Beat 1 (`#introduction` — Quiet Intro):** scroll-scrubbed word-by-word
+  contrast reveal (`22% → 100%` ink via `StringSplit` + `StringProgress`, stop
+  holds / reverse dims — Antimatter `00:01`, Freeland `00:04`, Arrakis `00:20`)
+  paired with an Arrakis-inspired scroll-coupled stippled orbital ring and
+  `[01] Brief → [02] Evidence → [03] Recommendation` step illumination with
+  gentle `Glide/Parallax`.
+- **Beat 2 (`#agents` — Reversible Sphere Unfold):** keep our existing 20-card
+  Orbital Sphere and weighted full-edge dossier + scoped Lenis, adding a
+  Freeland `00:03`-inspired reversible scroll unfold/gather via `StringProgress`
+  as the gallery enters and exits view.
+- **Beat 3 (`#results` — Calm Reading Entry):** clean one-time `StringReveal`
+  entrance on the two comparison columns (zero parallax on subgrid reading text).
+- **Beat 4 (Closing Footer — Dark `--ink` Procedural ASCII-over-Wave Trial):**
+  enter via a subtle reversible CSS `clip-path: inset(...)` aperture (`M18`,
+  instant open under reduced motion) and anchor **Bring a brief** plus a
+  prominent Peak-End **Open console** CTA (`54–58px`, `--yellow` on `--ink`,
+  `D12`/`P25`) inside a monumental **dark `--ink` (`#050d09`) Procedural
+  Canvas2D ASCII-over-Wave Wordmark** (`--paper` / restrained `--yellow` glyphs
+  `· : + × # █` per `D07`, pointer ripple, 0 MB video file, automatic offscreen
+  sleep, solid typography reduced-motion fallback) for owner visual review of
+  how the dark closing band corresponds with the light paper page.
 - Reconcile hash/route/back, direct CTA entry, focus, scroll transport, resize
   and deep entry. One owner per animated property; no idle drift/queued wipes
   fighting current selection or agent explanations autoplaying on arrival.
-- Exit: named forward/reverse/interrupted routes and loading/failure/reduced-motion
-  states work, with retained selection and no accidental API action; full gate.
+- Exit: named forward/reverse/interrupted routes, StringTune/Lenis coexistence,
+  dark ASCII footer visual acceptance, and loading/failure/reduced-motion states
+  pass the full gate.
 
 <a id="f10--engineering-evidence-benchmarks-and-public-claim-audit"></a>
 
 <a id="phase-9-completion-contract"></a>
-#### Phase 9 completion contract — revision 1, 18 November
+#### Phase 9 completion contract — revision 2, 29 November
 
 Standing owner instructions and the complete §5/§11 loop apply to this phase.
-Read this scope, D §3–§8, §11, §13 and A §5, §7–§12, §15, plus this phase's entries in the all-phase design
-and animation counterpart tables. Update all three when new input affects them.
+Read this scope, D §3–§8, §10–§11, §13 and A §5, §7–§12, §15, plus this phase's entries in the all-phase design
+and animation counterpart tables and [video motion & StringTune study](WEBSITE_REFERENCE_STUDY.md#video-motion-and-stringtune). Update all three when new input affects them.
 Historical results remain dated; these new rows do not claim implementation or
 reverification. Each required item needs current evidence before a new closure.
 
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
-| P9-01 | Extend Phase 3 glides, header and hover into the completed gallery, comparison, 2D explanations, evidence and close. Keep native section progress and dither across the whole site. | D §3–§8/§16; A §5/§7–§12/§16 | Compare the accepted motion in the combined journey. Test reverse/fast scroll, focus, tap/Escape where relevant, asset failures and reduced motion | OPEN |
-| P9-02 | Replace inherited deck constants intentionally using reviewed actual geometry; old 600vh/0.06/0.13/0.15/arrival values describe history, not requirements. Do not restore stack-only discovery against the newer clockwise choice. | D §3–§8, §11, §13; A §5, §7–§12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P9-03 | Reconcile hash/route/back, direct CTA entry, focus, scroll transport, resize and deep entry. One owner per animated property; no idle drift/queued wipes fighting current selection or agent explanations autoplaying on arrival. | D §3–§8, §11, §13; A §5, §7–§12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P9-04 | Exit: named forward/reverse/interrupted routes and loading/failure/reduced-motion states work, with retained selection and no accidental API action; full gate. | D §3–§8, §11, §13; A §5, §7–§12, §15 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
-| P9-D | Carry the accepted identity across every opening/gallery/compare/scene/evidence/console boundary; responsive composition and purposeful hierarchy. | D §3–§8, §11, §13 | Rendered/spec evidence + all 39 rows below, V/C dispositions | OPEN |
-| P9-M | Section-local progress and normal document flow, actual geometry/constants, direct/deep/back/resize interruption, no idle drift or five-machine autoplay. | A §5, §7–§12, §15 | Real state/motion/failure evidence + applicable A/M/P dispositions | OPEN |
-| P9-V | Named forward/reverse/direct route states and original trend treatments remain consistent; no API side effects and full gate. | §5/§11 and both counterpart files | Exact final revision, audit/fixes/re-audit, code review/fixes, tests and acceptance | OPEN |
+| P9-01 | Install `@fiddle-digital/string-tune` (scoped `StringProgress`, `StringSplit`, `StringReveal`, element-level `StringParallax`/`StringGlide`; internal smoother OFF so `Lenis` owns scroll) and verify idle/offscreen sleep, reduced-motion bypass and `<= 180 kB gzip` budget. | D §3–§8/§16; A §5/§7–§12/§16 | Bundle measurement, Lenis coexistence check, reduced-motion & offscreen CPU proof | OPEN |
+| P9-02 | Build Beat 1 (`#introduction` scroll-scrubbed word reveal + Arrakis stippled ring + `[01]–[03]` step highlight with subtle `Glide`), Beat 2 (`#agents` reversible scroll sphere unfold/gather), and Beat 3 (`#results` calm `StringReveal`). | D §3–§8, §11, §13; A §5, §7–§12, §15 | Forward/reverse/pause scroll recordings + targeted browser checks, then full phase loop | OPEN |
+| P9-03 | Build and visually trial Beat 4: reversible CSS `clip-path: inset(...)` entry into the **Dark `--ink` (`#050d09`) Procedural Canvas2D ASCII-over-Wave Closing Footer Wordmark** (`--paper`/restrained `--yellow` glyphs per `D07`, prominent `54–58px` Peak-End Console CTA per `D12`/`P25`, pointer ripple, 0 MB video, offscreen pause, static solid-type fallback). | D §4, §5 (`D07`/`D12`), §6, §10 (T02), §11 (S14); A §8, §10, §12, §14 (`P24`/`P25`) | Desktop + mobile captures, pointer/offscreen/reduced-motion proof & owner correspondence review | OPEN |
+| P9-04 | Reconcile hash/route/back, direct CTA entry, focus, scroll transport, resize and deep entry. One owner per animated property; no idle drift/queued wipes fighting selection or accidental API actions; full gate. | D §3–§8, §11, §13; A §5, §7–§12, §15 | Exact implementation, named route/interruption checks, and full phase loop | OPEN |
+| P9-D | Carry the accepted identity across every opening/intro/gallery/compare/scene/footer boundary; verify dark closing band correspondence, contrast and hierarchy. | D §3–§8, §10–§11, §13 | Rendered/spec evidence + all 39 rows below, V/C dispositions | OPEN |
+| P9-M | Section-local `StringProgress` choreography with Lenis as sole scroll owner, stop-holds/reverse-retraces, dark procedural ASCII footer offscreen sleep and reduced-motion bypass. | A §5, §7–§12, §15 | Real state/motion/failure evidence + applicable A/M/P dispositions | OPEN |
+| P9-V | Named forward/reverse/direct route states, StringTune/Lenis lifecycle, dark ASCII footer acceptance and full gate with zero API side effects. | §5/§11 and both counterpart files | Exact final revision, audit/fixes/re-audit, code review/fixes, tests and acceptance | OPEN |
 
 Phase 9 uses Ponytail for implementation, Hallmark/build-design within the
 owner's actual custom design/evidence, and scoped React specialist support where
@@ -1723,12 +1751,25 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 </details>
 
-### Phase 10 — engineering, evidence, benchmarks and public claim audit
+### Phase 10 — engineering, evidence, benchmarks and public claim audit *(revised 29 Nov)*
 
-- Design normal readable How it's built content in the same visual system:
-  accurate one/two/five-agent workflows, memory scopes, schema/governance/review
-  and persistence. Diagrams reveal real relationships rather than fake success
-  stages, oversized decorative graphs or inherited six-panel debug chrome.
+- Design `#how-its-built` around the **Arrakis `00:19–00:22` + Antimatter
+  `00:06–00:08` tonal punctuation beat**: a light-paper scroll-scrubbed lead-in
+  heading (`StringSplit` + `StringProgress`) entering via a reversible CSS
+  `clip-path: inset(...)` aperture (`M18`, instant open under reduced motion)
+  into **one crisp dark `--ink` (`#050d09`) 3-column architectural band**
+  (`[01] Shared sources` · `[02] Separate specialist contexts` · `[03] Human
+  review`) using strictly existing `--ink`, `--paper` and restrained `--yellow`
+  tokens (`D07`/`P24`), baseline-aligned `[01]–[03]` headings (`D04`), subtle
+  warm `--yellow` (`6–10%` alpha) `StringSpotlight` on desktop pointer hover,
+  and staggered `StringGlide` arrival. Pair with an inspectable real
+  architecture diagram where toggling **One-shot (1)**, **Triage (2)**, or
+  **Digest (5)** animates **1, 2, or 5 labelled SVG specialist cursors** (our
+  scoped **Agentic-Build** adaptation; `< 3 kB`, DOM/SVG, interruptible `P23`,
+  static under reduced motion) gliding strictly onto the real pipeline nodes
+  that mode touches (memory scopes, schema/governance/review and persistence —
+  zero fake success lamps or debug chrome), plus right-aligned `tabular-nums`
+  in evidence counts/tables (`D10`).
 - Build compact landing case previews with a real company name, headline and
   one or two short lines. Put the detailed brief, output, methodology and
   source links behind one case or result link. Show the company profile and
@@ -1755,17 +1796,17 @@ or a concrete N/A reason. Absence of required work is not N/A.
 <a id="f11--consolelogin-and-component-system-completion"></a>
 
 <a id="phase-10-completion-contract"></a>
-#### Phase 10 completion contract — revision 1, 18 November
+#### Phase 10 completion contract — revision 2, 29 November
 
 Standing owner instructions and the complete §5/§11 loop apply to this phase.
-Read this scope, D §3, §6, §11–§15 and A §1, §3, §6, §10–§12, plus this phase's entries in the all-phase design
-and animation counterpart tables. Update all three when new input affects them.
+Read this scope, D §3, §5 (`D01–D12`), §6, §8, §11–§15 and A §1, §3, §6, §8, §10–§12, §14 (`P22–P25`), plus this phase's entries in the all-phase design
+and animation counterpart tables and [kinetic & WebGL concept evaluation](WEBSITE_REFERENCE_STUDY.md#video-motion-and-stringtune). Update all three when new input affects them.
 Historical results remain dated; these new rows do not claim implementation or
 reverification. Each required item needs current evidence before a new closure.
 
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
-| P10-01 | Design normal readable How it's built content in the same visual system: accurate one/two/five-agent workflows, memory scopes, schema/governance/review and persistence. Diagrams reveal real relationships rather than fake success stages, oversized decorative graphs or inherited six-panel debug chrome. | D §3, §6, §11–§15; A §1, §3, §6, §10–§12 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P10-01 | Build `#how-its-built` as a light-paper scroll-scrubbed lead-in entering via reversible `clip-path` aperture into a crisp dark `--ink` (`#050d09`) 3-column architectural band (`[01]`–`[03]` baseline-aligned, restrained `--yellow` `StringSpotlight`, staggered `Glide`) paired with an interactive 1/2/5-agent workflow diagram using scoped **Agentic-Build SVG cursors** (1, 2, or 5 labelled cursors tracing only real mode-touched stages; static under reduced motion) and right-aligned tabular numbers (`D10`). | D §3, §5 (`D04`/`D07`/`D10`), §6, §8, §11–§15; A §1, §3, §6, §8, §10–§12, §14 (`P23`/`P24`) | Desktop/mobile dark-band contrast, spotlight + 1/2/5 cursor mode recordings, reduced-motion proof, then full phase loop | OPEN |
 | P10-02 | Write short previews of real-company cases and link the profile, brief, evidence, recommendation and limits. Review the starter sources for the case, add vetted observations as needed, and capture five examples privately with Phase 2 provenance. | D §§3/6/12; A §§1/3/6/10–12 | Verified sources, existing-store migration and five genuine captures, independently attributable brief/result, concise copy and full-detail path | OPEN |
 | P10-03 | Counts/benchmarks require actual methodology/evidence. The historical 75 rows include target plus competitor records; tuned retrieval is not held-out proof. No fake agency clients/awards/stats or operating UI represented by screenshots. | D §3, §6, §11–§15; A §1, §3, §6, §10–§12 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P10-04 | Keep optional evidence accessible, public operational capture/quotas/debug metadata out and console errors useful. No hidden-reasoning/zero-hallucination or unsupported monitoring/rewriting/scheduling claims. | D §3, §6, §11–§15; A §1, §3, §6, §10–§12 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
@@ -1834,12 +1875,22 @@ or a concrete N/A reason. Absence of required work is not N/A.
 
 </details>
 
-### Phase 11 — console/login and component-system completion
+### Phase 11 — console/login and component-system completion *(revised 29 Nov)*
 
 - Carry palette, type, spacing, icon weight, button/list/table/status/disclosure
   and input states from the reviewed showcase; avoid a separate generic dashboard.
-  Restrained feedback serves real actions, while primary visual spectacle stays
-  with the showcase. No requirement to put Spider/magnets on every control.
+  Apply the `D01–D12` UI craft rules: migrate legacy cool slate grays (`#4A505C`
+  / `#6E7685` in `index.css`) into the warm `--ink` / `--brown` family (`D06`),
+  keep body prose regular `400` and left-aligned (`D01`), use sentence-case
+  labels and action-specific button copy (`Run specialist`, `Approve
+  recommendation`, never generic `Submit`, `D05`), place persistent visible
+  `<label>` elements above every form field (`D12`), spatially separate
+  destructive controls (`Delete`, `Clear`, `Reject`, `Logout`) from primary
+  `Save / Run / Approve` actions (`D12`), include a direct CTA on every empty
+  state (`D11`), and right-align numeric table columns with `tabular-nums`
+  (`D10`). Restrained feedback serves real actions, while primary visual
+  spectacle stays with the showcase. No requirement to put Spider/magnets on
+  every control.
 - Preserve all run/chat/triage/digest/history/review/export/session contracts,
   honest loading/empty/error/retry states, usable unsupported-mode handling and
   rapid request/agent isolation. No fake model-stage timing/progress.
@@ -1857,17 +1908,17 @@ or a concrete N/A reason. Absence of required work is not N/A.
 <a id="f12--bespoke-mobile-accessibility-and-performance-completion"></a>
 
 <a id="phase-11-completion-contract"></a>
-#### Phase 11 completion contract — revision 1, 18 November
+#### Phase 11 completion contract — revision 2, 29 November
 
 Standing owner instructions and the complete §5/§11 loop apply to this phase.
-Read this scope, D §3–§6, §11–§16 and A §3, §7, §8, §10–§12, §15, §16, plus this phase's entries in the all-phase design
+Read this scope, D §3–§6 (`D01–D12`), §11–§16 and A §3, §7, §8, §10–§12, §14 (`P22–P25`), §15, §16, plus this phase's entries in the all-phase design
 and animation counterpart tables. Update all three when new input affects them.
 Historical results remain dated; these new rows do not claim implementation or
 reverification. Each required item needs current evidence before a new closure.
 
 | ID | Concrete phase requirement | Corresponding design / animation requirement | Required evidence | Status |
 |---|---|---|---|---|
-| P11-01 | Carry palette, type, spacing, icon weight, button/list/table/status/disclosure and input states from the reviewed showcase; avoid a separate generic dashboard. Restrained feedback serves real actions, while primary visual spectacle stays with the showcase. No requirement to put Spider/magnets on every control. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
+| P11-01 | Carry palette, type, spacing, icon weight, button/list/table/status/disclosure and input states from the reviewed showcase (`D01–D12`): unify legacy Console cool slate grays into warm `--ink`/`--brown`, keep persistent visible field labels above inputs, use sentence-case action-specific buttons, separate destructive controls from `Save / Run / Approve`, add empty-state CTAs, and right-align `tabular-nums` in tables. Restrained origin-aware (`P22`), interruptible (`P23`) feedback serves real actions; primary spectacle stays on the showcase. | D §3–§6 (`D01–D12`), §11–§16; A §3, §7, §8, §10–§12, §14 (`P22`–`P23`), §15, §16 | Exact implementation and targeted observation/test across Console & Login forms, tables, and empty states, then full phase loop | OPEN |
 | P11-02 | Preserve all run/chat/triage/digest/history/review/export/session contracts, honest loading/empty/error/retry states, usable unsupported-mode handling and rapid request/agent isolation. No fake model-stage timing/progress. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P11-03 | Remove unrelated old shader only after the replacement presentation works; retain dependencies actually used by agent scenes/components. Console entry transition is quick/interruptible with correct focus and browser navigation. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
 | P11-04 | Exit: all real states use the same system, function through reload/logout/error and pass full frontend-to-backend/agent/security/design gates. | D §3–§6, §11–§16; A §3, §7, §8, §10–§12, §15, §16 | Exact implementation and targeted observation/test, then full phase loop | OPEN |
@@ -2521,15 +2572,15 @@ the owning milestone. Resume from its last recorded evidence.
 | [3](#phase-3-completion-contract) | Trace baseline and agree on the opening/storyboard | Opening, pointer Wordmark, Spider, dither and header trial | Quiet introduction, reversible desktop Lenis glide and mouse-follow agent sphere | Dossier, How it works handoff and results exit with end-to-end interaction evidence |
 | [4](#phase-4-completion-contract) | Confirm pair rules, shared-stage boundary and inherited gallery | Build comparison and empty/one/two states with visible identities | Bind saved data and support remove/replace, open/close and focus return | Exercise fast selection, long/missing results and read-only behavior |
 | [5](#phase-5-completion-contract) | Confirm PR brief, exact bindings and human-review route | Use Stageshow to frame two original compositions with start, checkpoint and result frames | Build the chosen static proof and asset/fallback behavior | Inspect rendered stills, review attribution and measure first-open cost |
-| [6](#phase-6-completion-contract) | Confirm the approved PR stills and playback timing | Apply Stageshow to timed playback and useful result hold | Connect play/pause/replay/close, cancellation and reduced-motion paths | Rehearse desktop/narrow playback, latest intent, cleanup and read-only replay |
-| [7A](#phase-7a-completion-contract) | Choose Branding brief, positioning fields and sources | Build distinct positioning artwork and readable start/result frames | Connect the shared playback and compare handoff | Check attribution, missing evidence, interruption and fallback with rendered evidence |
-| [7B](#phase-7b-completion-contract) | Choose a labelled supplied Social signal and suggested response | Build the signal-to-response artwork and readable states | Connect explicit playback, switch and close | Check source attribution, interruption and wording about what the agent actually does |
-| [7C](#phase-7c-completion-contract) | Confirm Product Marketing comparison facts, scope and units | Build the comparison-to-supported-claim frames | Connect identity, playback and long/missing value handling | Verify source/units, visible result, interruption and fallback |
-| [7D](#phase-7d-completion-contract) | Confirm Events brief, audience, constraints and public evidence | Build the evidence-to-event recommendation frames | Bind the shared stage and clear recommendation status | Verify exact sources, readable fallback and honest limits on what was executed |
-| [8](#phase-8-completion-contract) | Map the gallery-to-dossier-to-compare journey and state owners | Connect explicit agent selection, comparison and one active stage | Wire evidence and close/back with restored focus and context | Run the joined journey, rapid switch and failed asset checks |
-| [9](#phase-9-completion-contract) | Revisit accepted Phase 3 header, glides and current scroll geometry | Finish native handoffs, navigation and hover | Connect workflow, result and case boundaries to the closing console action | Verify scroll release, direct entry, focus return and fallback across the page |
-| [10](#phase-10-completion-contract) | Confirm real-company brief, public sources and claim methods | Replace active corpus and migrate affected records with Phase 2 provenance | Recapture examples and assemble concise case previews and verifiable detail | Audit claims, engineering views, attribution, links and disclosure behavior |
-| [11](#phase-11-completion-contract) | Trace actual console, login and session contracts | Apply shared layouts, controls and focus patterns | Wire truthful states and evaluate Pretext on long chat threads | Recheck requests, review and sessions. Record the Pretext comparison and chosen path |
+| [6](#phase-6-completion-contract) | Clear open `0c12db8` `TopDock` lint dep + `SpecialistDropdown` Axe separator fix; confirm approved PR stills & **Redline Claim Inspector** beat timings | Build animated SVG FTC-to-`"zero-waste"` drafting tether & forked two-rail governance track (revised wording vs Human Review Gate) via Stageshow | Connect `Play / Pause / Replay / Close`, clickable `[01]–[03]` beats, latest-intent cancellation and static reduced-motion poster | Rehearse desktop/narrow playback, verify clean lint/Axe, cleanup and read-only replay |
+| [7A](#phase-7a-completion-contract) | Confirm Branding brief, positioning fields & **Positioning Axis Lock** coordinate layout | Build 2D drafting coordinate field, brief/audience pins and `--yellow` crosshair vector lock frames | Connect shared playback controls, clickable `[01]–[03]` beats and compare handoff | Check attribution, missing evidence, interruption and static fallback with rendered evidence |
+| [7B](#phase-7b-completion-contract) | Confirm labelled Social signal & **Signal-to-Checklist Storyboard** 3-card cadence | Build supplied question entry + 3 staggered checklist cards (`Back up`, `Wipe`, `Battery check`) fanning out with tick marks | Connect shared playback controls, clickable `[01]–[03]` beats, switch and close | Check source attribution, interruption and honest wording (no fake scraping/posting) |
+| [7C](#phase-7c-completion-contract) | Confirm Product Marketing facts, units & **Dual-Path Quote Comparator** split layout | Build left/right split-gate (Keep & Repair vs Replace & Trade-in) highlighting supported quote/conditions while dimming unsupported hype | Connect shared playback controls, clickable `[01]–[03]` beats and long/missing value handling | Verify exact source/units, visible result, interruption and static fallback |
+| [7D](#phase-7d-completion-contract) | Confirm Field Events brief, audience & **Format Filter & Stage Run-Sheet** criteria matrix | Build candidate format filter dimming non-fits, locking `Live Q&A Clinic` in `--yellow`, and expanding into 3-beat run-of-show card | Bind shared stage, clickable `[01]–[03]` beats and clear recommendation status | Verify exact sources, readable fallback and honest limits (no booking/scheduling claims) |
+| [8](#phase-8-completion-contract) | Map gallery → dossier → compare → shared 2D stage continuity (Moss Island framing) and state owners | Connect explicit agent selection, comparison and one active stage with shared identity continuity | Wire evidence and close/back with restored focus, scroll position and pair context | Run joined journey across all 5 roles, rapid switch and failed asset checks |
+| [9](#phase-9-completion-contract) | Install `@fiddle-digital/string-tune` (6 scoped modules, internal smoother OFF so `Lenis` owns scroll); lock Hero untouched; verify budget & reduced-motion plan | Build Beat 1 (`#introduction` scroll-scrubbed words + Arrakis stippled ring + `[01]–[03]` step highlight with gentle `Glide`) & Beat 2 (`#agents` reversible Freeland-style sphere unfold) | Build Beat 3 (`#results` calm `StringReveal`) & Beat 4 (reversible CSS `clip-path` aperture into **Dark `--ink` Procedural Canvas2D ASCII-over-Wave Footer Wordmark** trial with restrained `--yellow` glyphs `D07`, prominent `54–58px` Peak-End Console CTA `D12`/`P25`, pointer ripple & static fallback) | Verify forward/reverse/stop-hold scroll, offscreen sleep, bundle budget (`<= 180 kB gzip`), direct/back routes and owner correspondence review |
+| [10](#phase-10-completion-contract) | Confirm real-company brief, public sources, claim methods & **Arrakis dark `--ink` `#how-its-built` band** composition | Replace active corpus/migrate records with Phase 2 provenance; build light-paper scrubbed lead-in + reversible `clip-path` aperture into dark `--ink` 3-column architectural band (baseline-aligned `[01]–[03]` `D04`, warm `--yellow` `6–10%` `StringSpotlight` `D07` & `Glide`) | Recapture examples, add inspectable 1/2/5-agent workflow diagram with scoped **Agentic-Build SVG cursors** (1/2/5 mode-accurate tracing), right-aligned tabular counts (`D10`) & concise 20–35 word real-company case previews | Audit dark-band contrast, spotlight & cursor-mode transitions, claims, attribution, links and disclosure behavior |
+| [11](#phase-11-completion-contract) | Trace actual console, login and session contracts; audit legacy cool slate tokens & form/table controls against `D01–D12` | Apply shared warm palette (`D06`), persistent top field labels, action-specific sentence-case buttons, separated destructive controls (`D05`/`D12`), empty-state CTAs (`D11`), right-aligned tabular tables (`D10`) and origin-aware/interruptible states (`P22`/`P23`) | Wire truthful states and evaluate Pretext on long chat threads | Recheck requests, review and sessions. Record the Pretext comparison and chosen path |
 | [12](#phase-12-completion-contract) | Review carried device, accessibility and performance constraints | Complete mobile/touch layouts and safe alternatives | Tune assets and offscreen work from measured behavior | Check Safari, keyboard, zoom, reduced motion and budgets |
 | [13](#phase-13-completion-contract) | Define release-candidate revision and full end-to-end journey | Exercise showcase, compare, playback and evidence to console | Exercise real workflows and failure recovery on the same candidate | Reconcile recorded design/motion evidence and review the release candidate with the owner |
 | [14](#phase-14-completion-contract) | Confirm requested host, release, persistence and access decisions | Prepare and verify deployment against the accepted release | Check actual URL, direct routes, sessions, assets and persistence | Verify hosted failure behavior, performance and smoke journey |
