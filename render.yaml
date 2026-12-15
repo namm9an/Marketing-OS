@@ -1,0 +1,27 @@
+# Legacy optional Render manifest (primary $0 production target is Oracle Cloud ARM64 VPS via .github/workflows/deploy.yml).
+# Before exposing publicly behind Render's proxy, set TRUST_FORWARDED_FOR="true" and TRUSTED_PROXIES to Render's proxy CIDR.
+services:
+  - type: web
+    name: marketing-os
+    runtime: docker
+    plan: free
+    branch: main
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: ADMIN_USER
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: TRUST_FORWARDED_FOR
+        value: "false"
+      - key: PORT
+        value: "10000"
+      - key: ENVIRONMENT
+        value: "production"
+      - key: SESSION_COOKIE_SECURE
+        value: "true"

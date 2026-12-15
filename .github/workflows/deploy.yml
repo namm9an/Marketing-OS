@@ -1,0 +1,138 @@
+name: Deploy Oracle VPS (ARM64)
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-oracle-vps
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    name: Build & Push ARM64 Image to GHCR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        vars.ORACLE_VPS_ENABLED == 'true'
+      )
+    outputs:
+      image_ref: ${{ steps.meta.outputs.image_ref }}
+    steps:
+      - name: Checkout exact CI-verified commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up QEMU (ARM64 emulation)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute immutable image tag
+        id: meta
+        env:
+          REPO_NAME: ${{ github.repository }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          REPO_LOWER=$(echo "${REPO_NAME}" | tr '[:upper:]' '[:lower:]')
+          echo "image_ref=ghcr.io/${REPO_LOWER}:${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "latest_ref=ghcr.io/${REPO_LOWER}:latest" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push linux/arm64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image_ref }}
+            ${{ steps.meta.outputs.latest_ref }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to Oracle Cloud ARM64 VPS with Auto-Rollback
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    if: vars.ORACLE_VPS_ENABLED == 'true'
+    steps:
+      - name: SSH deploy & health-check rollback guard
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          fingerprint: ${{ secrets.VPS_SSH_FINGERPRINT }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          envs: NEW_IMAGE,VPS_APP_DIR
+          script: |
+            set -euo pipefail
+            cd "${VPS_APP_DIR:-/opt/assay}"
+
+            CONTAINER_ID=$(docker compose ps -a -q marketing-os || true)
+            PREV_IMAGE=""
+            if [ -n "$CONTAINER_ID" ]; then
+              PREV_IMAGE=$(docker inspect --format='{{.Config.Image}}' "$CONTAINER_ID" || true)
+            fi
+
+            echo "Deploying ${NEW_IMAGE} (previous: ${PREV_IMAGE:-none})..."
+            export APP_IMAGE="${NEW_IMAGE}"
+            docker compose pull marketing-os
+            docker compose up -d --no-build --remove-orphans
+
+            HEALTHY=false
+            for attempt in $(seq 1 24); do
+              CID=$(docker compose ps -a -q marketing-os || true)
+              STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CID" 2>/dev/null || echo "starting")
+              STATE=$(docker inspect --format='{{.State.Status}}' "$CID" 2>/dev/null || echo "unknown")
+              if [ "$STATUS" = "healthy" ]; then
+                HEALTHY=true
+                break
+              fi
+              if [ "$STATUS" = "unhealthy" ] || [ "$STATE" = "exited" ] || [ "$STATE" = "dead" ]; then
+                echo "Container failed fast (state=${STATE}, health=${STATUS})"
+                break
+              fi
+              echo "Health check ${attempt}/24: state=${STATE} health=${STATUS}"
+              sleep 5
+            done
+
+            if [ "$HEALTHY" != "true" ]; then
+              echo "Health check failed — rolling back to ${PREV_IMAGE:-previous image}..."
+              if [ -n "$PREV_IMAGE" ]; then
+                export APP_IMAGE="$PREV_IMAGE"
+                docker compose up -d --no-build --remove-orphans
+              fi
+              exit 1
+            fi
+
+            echo "Deployment healthy: ${NEW_IMAGE}"
+            docker image prune -f
+        env:
+          NEW_IMAGE: ${{ needs.build-and-push.outputs.image_ref }}
+          VPS_APP_DIR: ${{ vars.VPS_APP_DIR || '/opt/assay' }}

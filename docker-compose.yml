@@ -1,23 +1,44 @@
 services:
   marketing-os:
     build: .
+    image: ${APP_IMAGE:-assay:local}
     ports:
-      - "80:10000"
+      # Bind loopback by default so Docker iptables cannot bypass host firewalls/reverse proxy.
+      - "${HOST_BIND:-127.0.0.1}:${HOST_PORT:-10000}:10000"
     environment:
+      - PORT=10000
+      - WEB_CONCURRENCY=${WEB_CONCURRENCY:-2}
+      - GUNICORN_THREADS=${GUNICORN_THREADS:-8}
+      - DB_PATH=/app/data/marketing_os.db
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-true}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - DEFAULT_MODEL=${DEFAULT_MODEL:-gemini-3.8-flash}
-      - APP_USERNAME=${APP_USERNAME:-admin}
-      - APP_PASSWORD=${APP_PASSWORD:-marketing2026}
+      - FALLBACK_MODEL=${FALLBACK_MODEL:-gemini-3.5-flash-lite}
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set a strong ADMIN_PASSWORD in .env}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:?Set ALLOWED_ORIGINS in .env (e.g. https://assay.example.com)}
+      - TRUST_FORWARDED_FOR=${TRUST_FORWARDED_FOR:-false}
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
+      - NUM_PROXIES=${NUM_PROXIES:-1}
     volumes:
-      # SQLite lives here. Without this the database is inside the container and
-      # every `docker compose up --build` destroys agent memory, threads and
-      # decisions — the corpus re-seeds on boot, but memory cannot be re-derived.
-      #
-      # Named volume, not a bind mount, on purpose: Docker seeds an empty named
-      # volume from the image, so the baked-in deep_scrape_results.json that the
-      # seeder reads survives. A bind mount would shadow it and break seeding.
-      - marketing-os-data:/app/app/data
-    restart: always
+      # Dedicated /app/data volume keeps SQLite separate from image-bundled /app/app/data/starter_sources.json,
+      # so future starter corpus updates are never shadowed across deploys.
+      - marketing-os-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\") or \"10000\"}/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
 
 volumes:
   marketing-os-data:

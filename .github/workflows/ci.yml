@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    name: Detect Optional Stacks
+    runs-on: ubuntu-latest
+    outputs:
+      has_frontend: ${{ steps.check.outputs.has_frontend }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if [ -d frontend ] && [ -f frontend/package.json ]; then
+            echo "has_frontend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  backend:
+    name: Backend Lint, Audit, Tests & Retrieval Eval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install backend & dev dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements-dev.txt
+
+      - name: Lint fatal Python errors (ruff)
+        run: ruff check --select E9,F63,F7,F82 app tests
+
+      - name: Audit Python runtime dependencies (pip-audit)
+        run: pip-audit -r requirements.txt
+
+      - name: Run full backend test suite (pytest)
+        env:
+          GEMINI_API_KEY: ""
+          ENVIRONMENT: test
+        run: python -m pytest -q tests/unit tests/integration
+
+      - name: Bootstrap temp DB & verify retrieval eval gate
+        env:
+          DB_PATH: /tmp/ci_retrieval_eval.db
+          GEMINI_API_KEY: ""
+          ENVIRONMENT: test
+        run: |
+          python -m app.db.bootstrap
+          python -m app.eval.retrieval --expand-taxonomy --json > /tmp/retrieval_eval.json
+          python -c "import json; payload = json.load(open('/tmp/retrieval_eval.json')); d = payload['retrieval']; h = payload['hygiene']; print('overall=', d['overall'], 'paraphrase=', d['paraphrase'], 'hygiene=', h); assert not d['broken_fixtures'], d['broken_fixtures']; assert d['overall']['recall@5'] >= 0.88, d['overall']; assert d['paraphrase']['recall@5'] >= 0.85, d['paraphrase']; assert h['junk_ratio'] == 0.0, h"
+
+  frontend:
+    name: Frontend Lint, Unit Tests, Build & Built-SPA Smoke
+    needs: detect
+    if: needs.detect.outputs.has_frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Python 3.11 (for built-SPA Flask server)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Audit frontend dependencies (npm audit)
+        run: npm --prefix frontend audit --audit-level=high
+
+      - name: Lint frontend (oxlint)
+        run: npm --prefix frontend run lint
+
+      - name: Run frontend unit tests (vitest)
+        run: npm --prefix frontend run test:unit
+
+      - name: Build production frontend bundle (vite)
+        run: npm --prefix frontend run build
+
+      - name: Install Python runtime & Playwright Chromium
+        run: |
+          pip install -r requirements.txt
+          npx --prefix frontend playwright install --with-deps chromium
+
+      - name: Run built-SPA console smoke test (Playwright)
+        working-directory: frontend
+        run: npx playwright test --config playwright.built.config.js tests/integration/console.spec.js
+
+  container-security:
+    name: Container Build Hygiene, Trivy & Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan git history for leaked secrets (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Docker image
+        run: docker build -t assay-ci:test .
+
+      - name: Assert image hygiene (no local DB, no tests/, non-root USER, read-only app code)
+        run: |
+          docker run --rm --entrypoint sh assay-ci:test -c '
+            set -e
+            test ! -e /app/app/data/marketing_os.db
+            test ! -d /app/tests
+            test "$(id -u)" != "0"
+            test ! -w /app/app/main.py
+            test -w /app/data
+            python -c "import app.main; print(\"import ok\")"
+          '
+
+      - name: Scan Docker image for HIGH/CRITICAL CVEs (Trivy)
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          image-ref: assay-ci:test
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
