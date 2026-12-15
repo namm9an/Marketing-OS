@@ -10,6 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ app/
+COPY gunicorn.conf.py ./
 
 # Keep application code root-owned (read-only to runtime user); grant write access only to data dir
 RUN groupadd --gid 1001 appgroup \
@@ -24,4 +25,4 @@ EXPOSE 10000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\") or \"10000\"}/readyz', timeout=3)" || exit 1
 
-CMD ["sh", "-c", "python -m app.db.bootstrap && exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 4 --timeout 120 --access-logfile - --error-logfile - app.main:app"]
+CMD ["sh", "-c", "python -m app.db.bootstrap && exec gunicorn -c gunicorn.conf.py --access-logfile - --error-logfile - app.main:app"]

@@ -5,13 +5,13 @@ App Configuration & Environment Settings
 import os
 import ipaddress
 from pathlib import Path
-from typing import List, Union
+from typing import List, Optional, Union
+from urllib.parse import urlparse
 from pydantic import Field, AliasChoices, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = BASE_DIR / "app" / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_DB_PATH = DATA_DIR / "marketing_os.db"
 
 
@@ -42,7 +42,15 @@ class Settings(BaseSettings):
 
     # LLM Settings
     GEMINI_API_KEY: str = Field(default="", description="API key for Gemini models")
+    ALLOW_MOCK_LLM: bool = Field(
+        default=False,
+        description="Explicit opt-in to permit empty GEMINI_API_KEY outside development/test",
+    )
     DEFAULT_MODEL: str = Field(default="gemini-3.8-flash", description="Default LLM model identifier")
+    FALLBACK_MODEL: str = Field(
+        default="gemini-3.5-flash-lite",
+        description="Backup model used when the default model is overloaded (503), retired (404) or unreachable; empty disables",
+    )
     GEMINI_DAILY_LIMIT: int = Field(default=200, description="Daily limit for Gemini API calls")
     RETRIEVAL_EXPAND_TAXONOMY: bool = Field(
         default=True, description="Enable the benchmarked taxonomy expansion in product retrieval",
@@ -54,6 +62,30 @@ class Settings(BaseSettings):
     SESSION_COOKIE_SECURE: bool = Field(
         default=False,
         description="Enable Secure attribute on session cookies in HTTPS production",
+    )
+    ALLOW_LOCALHOST_ORIGINS_IN_PROD: bool = Field(
+        default=False,
+        description="Explicit opt-in to permit localhost/loopback origins outside development/test",
+    )
+    ENFORCE_CSRF: Optional[bool] = Field(
+        default=None,
+        description="Enforce double-submit CSRF token on mutating API calls; defaults to True outside dev/test",
+    )
+    LOGIN_BURST_LIMIT: int = Field(
+        default=30,
+        description="Maximum POST /api/login attempts per IP per 60 seconds",
+    )
+    READ_BURST_LIMIT: int = Field(
+        default=120,
+        description="Maximum heavy GET API requests per IP per 60 seconds",
+    )
+    SYNC_REQUEST_DEADLINE_SECONDS: float = Field(
+        default=60.0,
+        description="Wall-clock deadline budget in seconds for synchronous AI HTTP requests",
+    )
+    ASYNC_JOB_DEADLINE_SECONDS: float = Field(
+        default=180.0,
+        description="Wall-clock deadline budget in seconds for background async jobs",
     )
     ALLOWED_ORIGINS: Union[str, List[str]] = Field(
         default_factory=lambda: [
@@ -141,7 +173,40 @@ class Settings(BaseSettings):
                     f"SESSION_COOKIE_SECURE must be True outside development/test ('{self.ENVIRONMENT}'). "
                     "Insecure session cookies are prohibited in production/staging environments."
                 )
+            if not (self.GEMINI_API_KEY or "").strip() and not self.ALLOW_MOCK_LLM:
+                raise ValueError(
+                    f"GEMINI_API_KEY is required outside development/test ('{self.ENVIRONMENT}'). "
+                    "Configure GEMINI_API_KEY or explicitly set ALLOW_MOCK_LLM=true."
+                )
+            origins = self.get_allowed_origins()
+            if not origins:
+                raise ValueError(
+                    f"ALLOWED_ORIGINS must specify at least one explicit origin outside development/test ('{self.ENVIRONMENT}')."
+                )
+            for origin in origins:
+                if origin == "*":
+                    raise ValueError(
+                        f"Wildcard '*' in ALLOWED_ORIGINS is prohibited outside development/test ('{self.ENVIRONMENT}')."
+                    )
+                parsed = urlparse(origin)
+                if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                    raise ValueError(
+                        f"Invalid origin {origin!r} in ALLOWED_ORIGINS outside development/test ('{self.ENVIRONMENT}'). "
+                        "Origins must include http:// or https:// and a host."
+                    )
+                host = (parsed.hostname or "").strip().lower()
+                if not self.ALLOW_LOCALHOST_ORIGINS_IN_PROD and host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+                    raise ValueError(
+                        f"Loopback origin {origin!r} in ALLOWED_ORIGINS is prohibited outside development/test "
+                        f"('{self.ENVIRONMENT}'). Set ALLOW_LOCALHOST_ORIGINS_IN_PROD=true only for local testing."
+                    )
         return self
+
+    def csrf_enforced(self) -> bool:
+        if self.ENFORCE_CSRF is not None:
+            return bool(self.ENFORCE_CSRF)
+        env = (self.ENVIRONMENT or "development").strip().lower()
+        return env not in ("development", "dev", "test", "testing")
 
     def get_allowed_origins(self) -> List[str]:
         if isinstance(self.ALLOWED_ORIGINS, str):

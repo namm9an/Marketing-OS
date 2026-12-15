@@ -95,14 +95,28 @@ class AgentResponseSchema(SchemaBase):
     )
 
 
-class ChatTurnSchema(SchemaBase):
-    """Single turn in a per-agent conversation thread."""
+class ErrorEnvelopeSchema(SchemaBase):
+    """Unified JSON error response contract across all API endpoints."""
 
+    error: str
+    message: str
+    status: int
+    request_id: Optional[str] = None
+    details: Optional[List[Dict[str, Any]]] = None
+    retry_after: Optional[int] = None
+
+
+class ChatTurnSchema(SchemaBase):
+    """Single turn in a per-agent conversation thread (aligned with store.get_turns)."""
+
+    id: Optional[str] = Field(default=None, description="Unique turn identifier")
+    turn_id: Optional[str] = Field(default=None, description="Legacy alias for turn identifier")
+    tenant_id: Optional[str] = Field(default=None, description="Tenant identifier")
     thread_id: str = Field(..., description="Conversation thread identifier")
-    turn_id: str = Field(..., description="Unique turn identifier")
-    agent: str = Field(..., description="Specialist agent identifier")
-    role: str = Field(..., description="Speaker role: user or assistant")
+    agent: Optional[str] = Field(default=None, description="Specialist agent identifier")
+    role: str = Field(..., description="Speaker role: user or agent/assistant")
     content: str = Field(..., description="Turn text message")
+    recalled_ids: List[str] = Field(default_factory=list, description="Memory/fact IDs recalled for this turn")
     recalled_memories: List[Dict[str, Any]] = Field(
         default_factory=list, description="Memories recalled for context"
     )
@@ -120,6 +134,8 @@ class ChatOutputSchema(SchemaBase):
     namespace: str = Field(..., description="Agent private namespace")
     thread_id: str = Field(..., description="Conversation thread identifier")
     reply: str = Field(..., description="Agent conversational reply text")
+    metrics: Dict[str, Any] = Field(default_factory=dict, description="Execution telemetry metrics")
+    notice: Optional[str] = Field(default=None, description="Optional quota or degraded notice")
     recall: Dict[str, Any] = Field(
         default_factory=dict, description="Recalled memories, grounded facts, and graph paths"
     )
@@ -150,6 +166,8 @@ class TriageOutputSchema(SchemaBase):
     views: List[Dict[str, Any]] = Field(
         default_factory=list, description="Individual specialist perspectives"
     )
+    metrics: Dict[str, Any] = Field(default_factory=dict, description="Aggregated execution telemetry")
+    notice: Optional[str] = Field(default=None, description="Optional quota or degraded notice")
     memory: Dict[str, Any] = Field(default_factory=dict, description="Memory promotion gate verdict")
     governance: Optional[Dict[str, Any]] = Field(
         default=None, description="Governance escalation status and decision audit record"
@@ -161,6 +179,61 @@ class TriageOutputSchema(SchemaBase):
 
 # Convenience alias for TriageOutputSchema
 TriageResponseSchema = TriageOutputSchema
+
+
+class RunResponseSchema(SchemaBase):
+    """Top-level response contract for POST /api/run and POST /api/v1/runs."""
+
+    success: bool = True
+    goalStatement: str
+    positioning: Dict[str, Any]
+    decision: Dict[str, Any]
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    knowledge_units: List[Dict[str, Any]] = Field(default_factory=list)
+    grounding: Optional[Dict[str, Any]] = None
+    notice: Optional[str] = None
+
+
+class DigestResponseSchema(SchemaBase):
+    """Top-level response contract for POST /api/digest and POST /api/v1/digest."""
+
+    success: bool = True
+    generated_at: str
+    provider: str
+    headline: str
+    executive_summary: str
+    competitor_movements: List[str] = Field(default_factory=list)
+    recommended_actions: List[str] = Field(default_factory=list)
+    agent_briefs: List[Dict[str, Any]] = Field(default_factory=list)
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    grounding: Optional[Dict[str, Any]] = None
+    network: Dict[str, Any] = Field(default_factory=dict)
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    notice: Optional[str] = None
+
+
+class JobAcceptedSchema(SchemaBase):
+    """HTTP 202 Accepted response contract for async workflow jobs."""
+
+    success: bool = True
+    job_id: str
+    status: Literal["queued", "running", "succeeded", "failed"] = "queued"
+    links: Dict[str, str]
+
+
+class JobStatusSchema(SchemaBase):
+    """Polling response contract for GET /api/v1/jobs/<job_id>."""
+
+    id: str
+    tenant_id: str
+    job_type: str
+    status: Literal["queued", "running", "succeeded", "failed"]
+    progress_stage: str
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[Dict[str, Any]] = None
+    created_at: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
 
 
 class DigestSchema(SchemaBase):
@@ -238,6 +311,7 @@ class TriageRequestSchema(RequestSchema):
 class LoginRequestSchema(SchemaBase):
     username: StrictStr = Field(..., min_length=1, max_length=256)
     password: StrictStr = Field(..., min_length=1, max_length=1024)
+    tenant: Optional[StrictStr] = Field(default=None, min_length=1, max_length=64)
 
 
 class DigestRequestSchema(RequestSchema):
@@ -250,7 +324,49 @@ class DecisionReviewRequestSchema(RequestSchema):
 
 
 class ExportRequestSchema(RequestSchema):
+    decision_id: Optional[StrictStr] = None
     decision: Optional[Dict[str, Any]] = None
     positioning: Optional[Dict[str, Any]] = None
     goalStatement: StrictStr = ""
     id: Optional[StrictStr] = None
+
+
+class StrictRequestSchema(SchemaBase):
+    """Strict v1 request base: rejects unknown fields (catches client typos) and trims whitespace."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class V1RunRequestSchema(StrictRequestSchema):
+    agent_type: AgentType = "branding"
+    goal: StrictStr = Field(..., min_length=1)
+    async_mode: bool = False
+
+
+class V1ChatRequestSchema(StrictRequestSchema):
+    agent: AgentType = "branding"
+    message: StrictStr = Field(..., min_length=1)
+    thread_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
+
+
+class V1TriageRequestSchema(StrictRequestSchema):
+    agents: List[AgentType] = Field(..., min_length=2, max_length=2)
+    message: StrictStr = Field(..., min_length=1)
+    thread_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
+    async_mode: bool = False
+
+    @field_validator("agents")
+    @classmethod
+    def distinct_agents(cls, value):
+        if value[0] == value[1]:
+            raise ValueError("two distinct agents are required")
+        return value
+
+
+class V1DigestRequestSchema(StrictRequestSchema):
+    async_mode: bool = False
+
+
+class V1DecisionReviewRequestSchema(StrictRequestSchema):
+    status: Literal["approved", "rejected"]
+    reason: StrictStr = Field(default="", max_length=4000)

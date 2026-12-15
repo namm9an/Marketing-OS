@@ -26,6 +26,10 @@ API_CONTRACTS = {
     ("/api/digest", "POST"), ("/api/chat", "POST"),
     ("/api/chat/threads", "GET"), ("/api/chat/thread/<thread_id>", "GET"),
     ("/api/memory", "GET"), ("/api/triage", "POST"),
+    ("/api/v1/runs", "POST"), ("/api/v1/chat", "POST"),
+    ("/api/v1/triage", "POST"), ("/api/v1/digest", "POST"),
+    ("/api/v1/decisions/<decision_id>/review", "POST"),
+    ("/api/v1/jobs/<job_id>", "GET"), ("/api/v1/jobs/<job_id>/events", "GET"),
 }
 PUBLIC = {"/api/health", "/api/me", "/api/login", "/api/logout"}
 
@@ -55,34 +59,63 @@ def test_all_registered_apis_have_explicit_contracts():
 
 @pytest.mark.parametrize('path,method', sorted(API_CONTRACTS))
 def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client, path, method):
+    from app.core.auth import create_user
+
     client = security_client
     assert login(client).status_code == 200
     # Generate real stored IDs using controlled inference, not made-up snapshots.
     decision = client.post('/api/run', json={'goal': 'Plan a B200 launch'}).get_json()['decision']['id']
     chat = client.post('/api/chat', json={'agent': 'branding', 'message': 'Plan a B200 launch'}).get_json()['thread_id']
-    url = path.replace('<decision_id>', decision).replace('<thread_id>', chat)
+    if path in ('/api/decisions/<decision_id>/review', '/api/v1/decisions/<decision_id>/review'):
+        # Maker-checker requires a distinct cmo_reviewer/admin account to review the creator's decision.
+        create_user('cmo_contract_reviewer', 'ReviewerPass!2026', role='cmo_reviewer')
+        assert client.post('/api/login', json={
+            'username': 'cmo_contract_reviewer', 'password': 'ReviewerPass!2026',
+        }).status_code == 200
+    job_id = 'x'
+    if '<job_id>' in path:
+        import time
+        accepted = client.post('/api/v1/runs', json={'goal': 'Plan a B200 launch', 'async_mode': True})
+        assert accepted.status_code == 202
+        job_id = accepted.get_json()['job_id']
+        # Wait briefly for mock job to reach terminal state so SSE stream closes cleanly
+        for _ in range(50):
+            st = client.get(f'/api/v1/jobs/{job_id}').get_json()['job']['status']
+            if st in ('succeeded', 'failed'):
+                break
+            time.sleep(0.05)
+    url = path.replace('<decision_id>', decision).replace('<thread_id>', chat).replace('<job_id>', job_id)
     payloads = {
         '/api/login': {'username': settings.ADMIN_USER, 'password': settings.ADMIN_PASSWORD},
         '/api/run': {'goal': 'Plan a B200 launch', 'agent_type': 'pr'},
+        '/api/v1/runs': {'goal': 'Plan a B200 launch', 'agent_type': 'pr'},
         '/api/chat': {'agent': 'pr', 'message': 'Review the launch message'},
+        '/api/v1/chat': {'agent': 'pr', 'message': 'Review the launch message'},
         '/api/triage': {'agents': ['branding', 'pr'], 'message': 'Review the B200 launch'},
+        '/api/v1/triage': {'agents': ['branding', 'pr'], 'message': 'Review the B200 launch'},
         '/api/decisions/<decision_id>/review': {'status': 'approved', 'reason': 'Reviewed in test'},
+        '/api/v1/decisions/<decision_id>/review': {'status': 'approved', 'reason': 'Reviewed in test'},
+        '/api/export/markdown': {'decision_id': decision},
     }
     response = client.open(url, method=method, json=payloads.get(path, {}) if method == 'POST' else None)
     assert response.status_code == 200, (path, response.get_data(as_text=True))
     if path == '/api/export/markdown':
         assert response.mimetype == 'text/markdown'
+    elif path == '/api/v1/jobs/<job_id>/events':
+        assert response.mimetype == 'text/event-stream'
+        assert 'event: completed' in response.get_data(as_text=True)
     else:
         assert isinstance(response.get_json(), dict), path
     assert 'no-store' in response.headers.get('Cache-Control', ''), path
     assert response.headers.get('X-Content-Type-Options') == 'nosniff'
+    assert response.headers.get('X-Request-Id')
     assert 'Cookie' in response.vary
 
 
 @pytest.mark.parametrize('path,method', sorted(API_CONTRACTS - {(p, m) for p, m in API_CONTRACTS if p in PUBLIC}))
 def test_every_protected_route_rejects_anonymous_requests(security_client, path, method):
-    response = security_client.open(path.replace('<decision_id>', 'x').replace('<thread_id>', 'x'),
-                                    method=method, json={} if method == 'POST' else None)
+    url = path.replace('<decision_id>', 'x').replace('<thread_id>', 'x').replace('<job_id>', 'x')
+    response = security_client.open(url, method=method, json={} if method == 'POST' else None)
     assert response.status_code == 401
 
 
@@ -164,7 +197,7 @@ def test_xml_is_rejected_without_entity_expansion(security_client):
     assert login(security_client).status_code == 200
     body = '<!DOCTYPE x [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><x>&xxe;</x>'
     response = security_client.post('/api/run', data=body, content_type='application/xml')
-    assert response.status_code == 400
+    assert response.status_code == 415
     assert b'root:' not in response.data
 
 
@@ -180,11 +213,18 @@ def test_invalid_unicode_and_deep_json_are_client_errors(security_client):
 def test_export_does_not_evaluate_template_or_prototype_payloads(security_client):
     assert login(security_client).status_code == 200
     text = '{{7*7}} <script>window.bad=true</script>'
+    run_res = security_client.post('/api/run', json={'goal': f'Plan launch {text}'})
+    assert run_res.status_code == 200
+    decision_id = run_res.get_json()['decision']['id']
     response = security_client.post('/api/export/markdown', json={
-        'positioning': {'statement': text}, '__proto__': {'polluted': True},
+        'decision_id': decision_id,
+        'positioning': {'statement': 'forged client text'},
+        '__proto__': {'polluted': True},
     })
     assert response.status_code == 200
-    assert text in response.get_data(as_text=True)
+    body = response.get_data(as_text=True)
+    assert text in body
+    assert 'forged client text' not in body
     assert response.mimetype == 'text/markdown'
     assert response.headers.get('X-Content-Type-Options') == 'nosniff'
 

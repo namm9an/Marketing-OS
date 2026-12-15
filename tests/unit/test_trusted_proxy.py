@@ -69,6 +69,8 @@ def test_forwarded_header_mode_requires_explicit_trusted_proxy_configuration():
         ENVIRONMENT="production",
         ADMIN_PASSWORD="StrongProductionSecret999!",
         SESSION_COOKIE_SECURE=True,
+        GEMINI_API_KEY="prod-test-key",
+        ALLOWED_ORIGINS="https://assay.example.com",
         TRUST_FORWARDED_FOR=True,
         TRUSTED_PROXIES=["127.0.0.1"],
     )

@@ -2,34 +2,65 @@
 Marketing OS v2.0 Application Server Entrypoint (Enterprise Hardened)
 """
 
+import contextlib
 import hmac
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
-from typing import Iterable, Optional
-from flask import Flask, request, jsonify, Response, g
+import secrets
+import sqlite3
+from typing import Any, Callable, Dict, Iterable, Optional, Tuple
+from flask import Flask, request, jsonify, Response, g, stream_with_context
 from flask_cors import CORS
 from pydantic import ValidationError
+from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from app.core.config import settings
+from app.core.deadlines import request_deadline
+from app.core.idempotency import hash_request_payload, idempotency_store, parse_idempotency_key
+from app.core.jobs import job_manager
 from app.core.primitives import new_id
 from app.core.schemas import (
     RunRequestSchema, ChatRequestSchema, TriageRequestSchema,
     LoginRequestSchema, DigestRequestSchema, DecisionReviewRequestSchema, ExportRequestSchema,
+    V1RunRequestSchema, V1ChatRequestSchema, V1TriageRequestSchema,
+    V1DigestRequestSchema, V1DecisionReviewRequestSchema,
+    RunResponseSchema, ChatOutputSchema, TriageOutputSchema, DigestResponseSchema,
 )
 from app.core.exceptions import (
+    AppException,
+    ConflictError,
+    ForbiddenError,
     GlobalQuotaExhaustedError,
+    MakerCheckerError,
+    NotFoundError,
+    RequestTimeoutError,
+    RequestValidationError,
+    UnsupportedMediaTypeError,
     UpstreamRateLimitError,
     UpstreamProviderError,
     PersistenceError,
+)
+from app.core.auth import (
+    DEFAULT_TENANT_ID,
+    VALID_ROLES,
+    authenticate_user,
+    get_tenant,
+    get_user_by_id,
+    has_any_users,
+    has_permission,
+    reset_tenant_context,
+    set_tenant_context,
 )
 from app.core.security import (
     validate_prompt,
     PayloadTooLargeError,
     PromptInjectionError,
     MAX_PAYLOAD_BYTES,
+    SessionStore,
     session_store,
     login_rate_limiter,
 )
@@ -40,14 +71,7 @@ from app.graph.chat import run_chat
 from app.graph.triage import run_triage
 from app.graph.digest import run_digest, build_network
 from app.memory import store
-from app.db.database import get_all_decisions, get_decision, review_decision, get_connection
-from app.db.grounded_seed import seed_grounded_knowledge
-from app.memory.graph import rebuild_corpus_graph
-
-seed_grounded_knowledge(only_if_empty=True)
-
-# Rebuild on boot to pick up any operator-added sources.
-rebuild_corpus_graph()
+from app.db.database import count_decisions, get_all_decisions, get_decision, review_decision, get_connection
 
 
 class TrustedProxyFix:
@@ -60,7 +84,6 @@ class TrustedProxyFix:
             app,
             x_for=num_proxies,
             x_proto=num_proxies,
-            x_host=num_proxies,
         )
 
     @staticmethod
@@ -86,6 +109,8 @@ class TrustedProxyFix:
             return self._proxy_fix(environ, start_response)
         return self.app(environ, start_response)
 
+log = logging.getLogger(__name__)
+
 app = Flask(__name__, static_folder=None)
 # Lower payload boundary from 16MB to 64KB
 app.config["MAX_CONTENT_LENGTH"] = MAX_PAYLOAD_BYTES  # 64 KB max payload limit
@@ -101,20 +126,49 @@ if settings.TRUST_FORWARDED_FOR:
 
 # Cryptographically random, expiring, revocable session token in browser cookie
 SESSION_COOKIE = "auth_session"
+CSRF_COOKIE = "csrf_token"
 _OPEN_API_PATHS = {"/api/health", "/api/login", "/api/logout", "/api/me"}
+_HEAVY_READ_PATHS = {"/api/history", "/api/digest/network", "/api/memory", "/api/chat/threads"}
+_ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
-class RequestValidationError(ValueError):
-    pass
+def _error_response(
+    error: str,
+    message: str,
+    status: int,
+    *,
+    details=None,
+    retry_after: Optional[int] = None,
+    extra: Optional[Dict[str, Any]] = None,
+):
+    payload: Dict[str, Any] = {
+        "error": error,
+        "message": message,
+        "status": int(status),
+        "request_id": getattr(g, "request_id", None),
+    }
+    if details is not None:
+        payload["details"] = details
+    if retry_after is not None:
+        payload["retry_after"] = int(retry_after)
+    if extra:
+        payload.update(extra)
+    resp = jsonify(payload)
+    resp.status_code = int(status)
+    if retry_after is not None:
+        resp.headers["Retry-After"] = str(int(retry_after))
+    return resp, int(status)
 
 
 def _request_data(schema):
+    raw_body = request.get_data()
+    if raw_body and not request.is_json:
+        raise UnsupportedMediaTypeError("Content-Type must be application/json")
     try:
-        data = request.get_json(silent=True)
+        data = request.get_json(silent=True) if raw_body else {}
     except (RecursionError, UnicodeError):
         raise RequestValidationError("Invalid JSON encoding or nesting") from None
-    if data is None and not request.get_data():
-        data = {}
     if not isinstance(data, dict):
         raise RequestValidationError("Expected a JSON object")
     try:
@@ -125,14 +179,13 @@ def _request_data(schema):
         raise RequestValidationError("Invalid JSON encoding or nesting") from None
     try:
         return schema.model_validate(data).model_dump()
-    except ValidationError:
-        # Do not echo submitted passwords, provider keys or arbitrary payload values.
-        raise RequestValidationError("Request fields do not satisfy the API contract") from None
-
-
-@app.errorhandler(RequestValidationError)
-def invalid_request(error):
-    return jsonify({"error": "invalid_request", "message": str(error)}), 400
+    except ValidationError as exc:
+        # Never echo submitted passwords, provider keys, or raw payload values.
+        safe_details = [
+            {"loc": ".".join(str(part) for part in err.get("loc", ())), "type": str(err.get("type", "invalid"))}
+            for err in exc.errors()[:10]
+        ]
+        raise RequestValidationError("Request fields do not satisfy the API contract", details=safe_details) from None
 
 
 def _safe_digest_compare(a: Optional[str], b: Optional[str]) -> bool:
@@ -149,14 +202,67 @@ def _safe_digest_compare(a: Optional[str], b: Optional[str]) -> bool:
 
 
 def _is_authed() -> bool:
-    """Validate server-side session from opaque cookie."""
+    """Validate server-side session, live user active/role state, and verified tenant context."""
     cookie_val = request.cookies.get(SESSION_COOKIE) or ""
     session_data = session_store.validate_session(cookie_val)
-    if session_data is not None:
-        g.current_user = session_data.get("username", settings.ADMIN_USER)
-        g.session_token = cookie_val
-        return True
-    return False
+    if session_data is None:
+        return False
+    tenant_id = session_data.get("tenant_id") or DEFAULT_TENANT_ID
+    tenant_name = settings.TARGET_ORGANIZATION
+    tenant_industry = settings.TARGET_INDUSTRY
+    tenant = get_tenant(tenant_id)
+    if tenant is None:
+        if tenant_id != DEFAULT_TENANT_ID:
+            return False
+    else:
+        if not tenant["is_active"]:
+            return False
+        if tenant_id == DEFAULT_TENANT_ID:
+            # Default tenant reflects dynamic settings.TARGET_ORGANIZATION / TARGET_INDUSTRY.
+            tenant_name = settings.TARGET_ORGANIZATION
+            tenant_industry = settings.TARGET_INDUSTRY
+        else:
+            tenant_name = tenant["name"]
+            tenant_industry = tenant["industry"]
+
+    user_id = session_data.get("user_id")
+    username = session_data.get("username") or ""
+    role = session_data.get("role") or ""
+
+    if isinstance(user_id, str) and user_id.startswith("bootstrap:"):
+        env = (settings.ENVIRONMENT or "development").strip().lower()
+        if tenant_id != DEFAULT_TENANT_ID or env not in ("development", "dev", "test", "testing") or has_any_users(DEFAULT_TENANT_ID):
+            return False
+    elif user_id:
+        live_user = get_user_by_id(user_id, tenant_id)
+        if live_user is None or not live_user["is_active"]:
+            return False
+        username = live_user["username"]
+        role = live_user["role"]
+
+    if role not in VALID_ROLES:
+        return False
+
+    g.current_user = username or settings.ADMIN_USER
+    g.current_user_id = user_id
+    g.current_role = role
+    g.tenant_id = tenant_id
+    g.target_org = tenant_name
+    g.target_industry = tenant_industry
+    g.session_token = cookie_val
+    g.csrf_token = session_data.get("csrf_token") or ""
+    prev_tok = getattr(g, "_tenant_ctx_token", None)
+    if prev_tok is not None:
+        reset_tenant_context(prev_tok)
+    g._tenant_ctx_token = set_tenant_context(
+        tenant_id=tenant_id,
+        tenant_name=tenant_name,
+        tenant_industry=tenant_industry,
+        user_id=g.current_user_id,
+        username=g.current_user,
+        role=g.current_role,
+    )
+    return True
 
 
 def _get_client_context():
@@ -168,32 +274,50 @@ def _enforce_quotas(fan_out: int = 1):
     """
     Check visitor-action quota and global Gemini capacity before performing LLM work.
     Returns HTTP 429 response tuple if quota is exceeded, else None.
-    Identity semantics: Tracks quota per browser session as a best-effort visitor identity.
-    The shared admin login does NOT conflate visitor identities. Client IP acts as a higher
-    abuse ceiling (settings.IP_DAILY_LIMIT, default 50/day).
+    Identity semantics: Authenticated users are tracked by user:<tenant_id>:<user_id_or_username>
+    so cookie rotation cannot bypass daily limits; unauthenticated callers fall back to hashed
+    session or IP. Client IP acts as a higher abuse ceiling (settings.IP_DAILY_LIMIT).
     """
     client_ip, _ = _get_client_context()
-    session_id = getattr(g, "session_token", None) or request.cookies.get(SESSION_COOKIE)
-    # Per-session visitor identity (best-effort); fall back to client IP for anonymous requests
-    identity = f"session:{session_id}" if session_id else f"ip:{client_ip}"
+    user_key = getattr(g, "current_user_id", None) or getattr(g, "current_user", None)
+    if user_key:
+        tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+        identity = f"user:{tid}:{user_key}"
+    else:
+        session_id = getattr(g, "session_token", None) or request.cookies.get(SESSION_COOKIE)
+        if session_id:
+            try:
+                identity = f"session:{SessionStore.hash_token(session_id)}"
+            except UnicodeEncodeError:
+                identity = f"ip:{client_ip}"
+        else:
+            identity = f"ip:{client_ip}"
 
-    # 1. Global Gemini Capacity Reservation:
-    # Atomically reserve fan-out quota (held during execution; unused units released in finally block)
-    has_cap, res_id, retry_after = rate_limiter.reserve_capacity(fan_out)
-    if not has_cap:
-        return RateLimiter.make_429_response(
-            retry_after,
-            message=f"Insufficient global daily Gemini API quota remaining for workflow (needs {fan_out} calls)",
-        )
-    g.quota_reservation_id = res_id
+    # 1. Global Gemini Capacity Reservation (skipped in mock mode when no provider key is set):
+    g.quota_reservation_id = None
+    if (settings.GEMINI_API_KEY or "").strip():
+        has_cap, res_id, retry_after = rate_limiter.reserve_capacity(fan_out)
+        if not has_cap:
+            return RateLimiter.make_429_response(
+                retry_after,
+                message=f"Insufficient global daily Gemini API quota remaining for workflow (needs {fan_out} calls)",
+            )
+        g.quota_reservation_id = res_id
 
-    # 2. Visitor Action Quota: 10 frontend AI actions/day per visitor identity PLUS IP abuse ceiling
-    v_res = rate_limiter.acquire_visitor_action(identity, client_ip=client_ip)
-    if not v_res.allowed:
-        if hasattr(g, "quota_reservation_id"):
+    # 2. Visitor Action Quota: proportional to fan_out units PLUS IP abuse ceiling
+    try:
+        v_res = rate_limiter.acquire_visitor_action(identity, client_ip=client_ip, units=fan_out)
+    except Exception:
+        if getattr(g, "quota_reservation_id", None):
             rate_limiter.release_reservation(g.quota_reservation_id)
+            g.quota_reservation_id = None
+        raise
+    if not v_res.allowed:
+        if getattr(g, "quota_reservation_id", None):
+            rate_limiter.release_reservation(g.quota_reservation_id)
+            g.quota_reservation_id = None
         msg = (
-            "Daily visitor AI action limit reached (10 actions/day)"
+            f"Daily visitor AI action limit reached ({rate_limiter.visitor_daily_limit} actions/day)"
             if v_res.limit_type == "visitor_action"
             else "Daily IP address action limit reached (abuse ceiling)"
         )
@@ -204,44 +328,83 @@ def _enforce_quotas(fan_out: int = 1):
 
 @app.errorhandler(413)
 def request_entity_too_large(error):
-    return jsonify({
-        "error": "Payload exceeds 64KB limit",
-        "message": "Payload too large",
-    }), 413
+    return _error_response("payload_too_large", "Payload exceeds 64KB limit", 413)
 
 
-@app.errorhandler(PersistenceError)
-def persistence_unavailable(error):
-    return jsonify({"error": "persistence_unavailable", "message": "Could not store the result. Please try again later."}), 503
+@app.errorhandler(405)
+def method_not_allowed(error):
+    if request.path.startswith("/api/"):
+        return _error_response("method_not_allowed", "Method not allowed", 405)
+    return error
 
 
-@app.errorhandler(UpstreamRateLimitError)
-def handle_upstream_rate_limit(error: UpstreamRateLimitError):
-    return RateLimiter.make_429_response(
-        error.retry_after,
-        message="Upstream AI provider rate limit reached. Please try again later.",
+@app.errorhandler(AppException)
+def handle_app_exception(error: AppException):
+    if isinstance(error, UpstreamRateLimitError):
+        msg = (
+            str(error)
+            if isinstance(error, GlobalQuotaExhaustedError)
+            else "Upstream AI provider rate limit reached. Please try again later."
+        )
+        return RateLimiter.make_429_response(error.retry_after or 60, message=msg)
+    if isinstance(error, UpstreamProviderError):
+        return _error_response(
+            "upstream_provider_error",
+            "Upstream AI provider unavailable. Please try again later.",
+            error.status_code or 502,
+        )
+    if isinstance(error, PersistenceError):
+        return _error_response(
+            "persistence_unavailable",
+            "Could not store the result. Please try again later.",
+            503,
+        )
+    return _error_response(
+        getattr(error, "error_code", "application_error"),
+        str(error),
+        getattr(error, "status_code", 500),
+        details=getattr(error, "details", None),
+        retry_after=getattr(error, "retry_after", None),
     )
 
 
-@app.errorhandler(GlobalQuotaExhaustedError)
-def handle_global_quota_exhausted(error: GlobalQuotaExhaustedError):
-    return RateLimiter.make_429_response(
-        error.retry_after,
-        message=str(error),
+@app.errorhandler(Exception)
+def handle_unexpected_exception(error: Exception):
+    if isinstance(error, HTTPException):
+        if request.path.startswith("/api/"):
+            code = int(error.code or 500)
+            return _error_response("http_error", error.description or "HTTP error", code)
+        return error
+    log.exception("Unhandled exception [request_id=%s]", getattr(g, "request_id", None))
+    return _error_response("internal_error", "An internal server error occurred.", 500)
+
+
+_AI_MUTATING_PATHS = {
+    "/api/run", "/api/chat", "/api/triage", "/api/digest",
+    "/api/v1/runs", "/api/v1/chat", "/api/v1/triage", "/api/v1/digest",
+}
+
+
+def _csrf_is_valid(session_csrf: str) -> bool:
+    """Enforce double-submit CSRF when enabled or when browser/CSRF headers are present."""
+    browser_signal = (
+        request.headers.get("Origin") is not None
+        or request.headers.get("Sec-Fetch-Site") is not None
+        or request.headers.get("X-CSRF-Token") is not None
     )
-
-
-@app.errorhandler(UpstreamProviderError)
-def handle_upstream_provider(error: UpstreamProviderError):
-    return jsonify({
-        "error": "upstream_provider_error",
-        "message": "Upstream AI provider unavailable. Please try again later.",
-    }), error.status_code or 502
+    if not (settings.csrf_enforced() or browser_signal):
+        return True
+    if not session_csrf:
+        return False
+    header_csrf = request.headers.get("X-CSRF-Token") or ""
+    cookie_csrf = request.cookies.get(CSRF_COOKIE) or ""
+    return _safe_digest_compare(header_csrf, session_csrf) and _safe_digest_compare(cookie_csrf, session_csrf)
 
 
 @app.before_request
 def _before_request():
-    g.request_id = new_id()
+    incoming_req_id = (request.headers.get("X-Request-Id") or "").strip()
+    g.request_id = incoming_req_id if _REQUEST_ID_RE.fullmatch(incoming_req_id) else new_id()
     path = request.path
     if path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("Origin")
@@ -249,14 +412,62 @@ def _before_request():
         if (origin is not None and origin not in allowed) or (
             origin is None and request.headers.get("Sec-Fetch-Site") == "cross-site"
         ):
-            return jsonify({"error": "origin_not_allowed"}), 403
-    if path.startswith("/api/") and path not in _OPEN_API_PATHS and not _is_authed():
-        return jsonify({"error": "Authentication required"}), 401
+            return _error_response("origin_not_allowed", "Request origin is not allowed.", 403)
+    if path.startswith("/api/") and path not in _OPEN_API_PATHS:
+        if not _is_authed():
+            return _error_response("authentication_required", "Authentication required", 401)
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and not _csrf_is_valid(getattr(g, "csrf_token", "") or ""):
+            return _error_response("csrf_token_invalid", "Missing or invalid CSRF token.", 403)
+        role = getattr(g, "current_role", None)
+        if not has_permission(role, "read"):
+            return _error_response("forbidden_role", "Insufficient role permissions.", 403)
+        if request.method == "GET" and path in _HEAVY_READ_PATHS:
+            client_ip, _ = _get_client_context()
+            burst = rate_limiter.check_endpoint_burst("read", client_ip, settings.READ_BURST_LIMIT, 60)
+            if not burst.allowed:
+                return RateLimiter.make_429_response(
+                    burst.retry_after,
+                    message="Too many read requests. Please slow down and try again.",
+                )
+        if request.method == "POST" and path in _AI_MUTATING_PATHS and not has_permission(role, "execute_ai"):
+            return _error_response("forbidden_role", "Insufficient role permissions for AI execution.", 403)
+        if request.method == "POST" and (
+            path.startswith("/api/decisions/") or path.startswith("/api/v1/decisions/")
+        ) and path.endswith("/review"):
+            if not has_permission(role, "review_decision"):
+                return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may review decisions.", 403)
+
+
+@app.teardown_request
+def _teardown_tenant_context(_exc=None):
+    tok = getattr(g, "_tenant_ctx_token", None)
+    if tok is not None:
+        reset_tenant_context(tok)
+        g._tenant_ctx_token = None
 
 
 @app.after_request
 def _response_boundaries(response):
+    response.headers["X-Request-Id"] = getattr(g, "request_id", None) or new_id()
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if request.path.startswith("/api/"):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+    else:
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; "
+            "style-src 'self' 'unsafe-inline' https://api.fontshare.com https://fonts.googleapis.com; "
+            "font-src 'self' data: https://cdn.fontshare.com https://api.fontshare.com https://fonts.gstatic.com; "
+            "img-src 'self' data: blob: https:; connect-src 'self'; frame-ancestors 'none'; "
+            "base-uri 'self'; form-action 'self'",
+        )
+    if request.is_secure or settings.SESSION_COOKIE_SECURE:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.path.startswith("/api/"):
         # Includes authentication errors, exports and health; never let shared
         # caches replay another browser's session/decision response.
@@ -269,13 +480,25 @@ def _response_boundaries(response):
 def api_me():
     if _is_authed():
         username = getattr(g, "current_user", settings.ADMIN_USER)
-        return jsonify({"authenticated": True, "username": username})
+        return jsonify({
+            "authenticated": True,
+            "username": username,
+            "role": getattr(g, "current_role", "admin"),
+            "tenant_id": getattr(g, "tenant_id", DEFAULT_TENANT_ID),
+            "organization": getattr(g, "target_org", settings.TARGET_ORGANIZATION),
+            "industry": getattr(g, "target_industry", settings.TARGET_INDUSTRY),
+        })
     return jsonify({"authenticated": False})
 
 
 @app.route("/api/login", methods=["POST"])
 def api_login():
     client_ip, _ = _get_client_context()
+    burst = rate_limiter.check_endpoint_burst("login", client_ip, settings.LOGIN_BURST_LIMIT, 60)
+    if not burst.allowed:
+        return RateLimiter.make_429_response(
+            burst.retry_after, message="Too many login requests. Please try again later."
+        )
     allowed, retry_after = login_rate_limiter.check(client_ip)
     if not allowed:
         resp, code = RateLimiter.make_429_response(
@@ -286,19 +509,47 @@ def api_login():
     data = _request_data(LoginRequestSchema)
     user = (data.get("username") or "").strip()
     pwd = data.get("password") or ""
+    tenant_slug = (data.get("tenant") or "").strip() or None
 
-    # Timing-safe comparison on admin username and password (resilient to non-ASCII strings)
-    user_matches = _safe_digest_compare(user.lower(), settings.ADMIN_USER.lower())
-    password_matches = _safe_digest_compare(pwd, settings.ADMIN_PASSWORD)
-    if user_matches & password_matches:
+    auth_user = authenticate_user(
+        user,
+        pwd,
+        tenant_slug=tenant_slug,
+        compare_fn=hmac.compare_digest,
+    )
+    if auth_user is not None:
         login_rate_limiter.record_success(client_ip)
-        token = session_store.create_session(settings.ADMIN_USER)
-        resp = jsonify({"success": True, "username": settings.ADMIN_USER})
+        prior_cookie = request.cookies.get(SESSION_COOKIE)
+        if prior_cookie:
+            session_store.revoke_session(prior_cookie)
+        csrf_token = secrets.token_urlsafe(32)
+        token = session_store.create_session(
+            auth_user["username"],
+            user_id=auth_user["user_id"],
+            tenant_id=auth_user["tenant_id"],
+            role=auth_user["role"],
+            csrf_token=csrf_token,
+        )
+        resp = jsonify({
+            "success": True,
+            "username": auth_user["username"],
+            "role": auth_user["role"],
+            "tenant_id": auth_user["tenant_id"],
+            "csrf_token": csrf_token,
+        })
         resp.set_cookie(
             SESSION_COOKIE,
             token,
             max_age=86400,
             httponly=True,
+            samesite="Lax",
+            secure=settings.SESSION_COOKIE_SECURE,
+        )
+        resp.set_cookie(
+            CSRF_COOKIE,
+            csrf_token,
+            max_age=86400,
+            httponly=False,
             samesite="Lax",
             secure=settings.SESSION_COOKIE_SECURE,
         )
@@ -317,6 +568,12 @@ def api_login():
 def api_logout():
     cookie_val = request.cookies.get(SESSION_COOKIE)
     if cookie_val:
+        if settings.csrf_enforced() or any(
+            request.headers.get(h) is not None for h in ("Origin", "Sec-Fetch-Site", "X-CSRF-Token")
+        ):
+            session_data = session_store.validate_session(cookie_val)
+            if session_data and session_data.get("csrf_token") and not _csrf_is_valid(session_data["csrf_token"]):
+                return jsonify({"error": "csrf_token_invalid", "message": "Missing or invalid CSRF token."}), 403
         session_store.revoke_session(cookie_val)
     resp = jsonify({"success": True})
     resp.delete_cookie(
@@ -325,117 +582,328 @@ def api_logout():
         samesite="Lax",
         secure=settings.SESSION_COOKIE_SECURE,
     )
+    resp.delete_cookie(
+        CSRF_COOKIE,
+        httponly=False,
+        samesite="Lax",
+        secure=settings.SESSION_COOKIE_SECURE,
+    )
     return resp
+
+
+def _check_db_ready() -> bool:
+    """Verify SQLite DB file exists, is reachable read-only within 2s, and has core schema tables."""
+    if not settings.DB_PATH.is_file():
+        return False
+    try:
+        db_uri = f"{settings.DB_PATH.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(db_uri, uri=True, timeout=2.0)) as conn:
+            conn.execute("PRAGMA busy_timeout = 2000;")
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN ('decisions', 'sessions', 'knowledge_units')"
+            ).fetchall()
+            return len(rows) == 3
+    except Exception:
+        log.exception("Database readiness probe failed")
+        return False
+
+
+@app.route("/healthz", methods=["GET"])
+def healthz():
+    """Fast process liveness probe (zero database or external dependency calls)."""
+    resp = jsonify({"status": "alive", "version": settings.VERSION})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 200
+
+
+@app.route("/readyz", methods=["GET"])
+def readyz():
+    """Readiness probe verifying database connectivity and core schema tables."""
+    if _check_db_ready():
+        resp = jsonify({"status": "ready", "database": "connected"})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 200
+    resp = jsonify({"status": "unhealthy", "database": "unavailable"})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 503
 
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    db_status = "connected"
-    try:
-        conn = get_connection()
-        conn.execute("SELECT 1")
-        conn.close()
-    except Exception as e:
-        db_status = f"unhealthy: {e}"
-    return jsonify({
-        "status": "healthy" if db_status == "connected" else "degraded",
-        "database": db_status,
+    ready = _check_db_ready()
+    payload = {
+        "status": "healthy" if ready else "degraded",
+        "database": "connected" if ready else "unavailable",
         "version": settings.VERSION,
         "project": settings.PROJECT_NAME,
-    })
+    }
+    resp = jsonify(payload)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, (200 if ready else 503)
 
 
-@app.route("/api/run", methods=["POST"])
-def api_run():
-    data = _request_data(RunRequestSchema)
+def _wants_async(data: Dict[str, Any]) -> bool:
+    if data.get("async_mode"):
+        return True
+    prefer = (request.headers.get("Prefer") or "").lower()
+    return "respond-async" in prefer
+
+
+def _run_idempotent(payload_dict: Dict[str, Any], fn: Callable[[], Tuple[Dict[str, Any], int, Dict[str, str]]]):
+    """Deduplicate mutating POST calls when Idempotency-Key header is supplied."""
+    idem_key = parse_idempotency_key(request.headers.get("Idempotency-Key"))
+    if idem_key is None:
+        result = fn()
+        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], Response):
+            return result
+        body, status, headers = result
+        resp = jsonify(body)
+        resp.status_code = status
+        for k, v in headers.items():
+            resp.headers[k] = v
+        return resp, status
+
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    user_scope = str(getattr(g, "current_user_id", None) or getattr(g, "current_user", None) or "anon")
+    route_key = f"{request.method}:{request.path}"
+    req_hash = hash_request_payload(payload_dict)
+
+    action, cached = idempotency_store.begin(tid, user_scope, route_key, idem_key, req_hash)
+    if action == "replay" and cached is not None:
+        status, body = cached
+        resp = jsonify(body)
+        resp.status_code = status
+        resp.headers["X-Idempotent-Replayed"] = "true"
+        if status == 202 and isinstance(body, dict) and body.get("job_id"):
+            resp.headers["Location"] = f"/api/v1/jobs/{body['job_id']}"
+            resp.headers["Retry-After"] = "2"
+        return resp, status
+
+    try:
+        result = fn()
+    except Exception:
+        idempotency_store.abort(tid, user_scope, route_key, idem_key)
+        raise
+
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], Response):
+        idempotency_store.abort(tid, user_scope, route_key, idem_key)
+        return result
+
+    body, status, headers = result
+    if 200 <= status < 300:
+        idempotency_store.complete(tid, user_scope, route_key, idem_key, status, body)
+    else:
+        idempotency_store.abort(tid, user_scope, route_key, idem_key)
+    resp = jsonify(body)
+    resp.status_code = status
+    for k, v in headers.items():
+        resp.headers[k] = v
+    return resp, status
+
+
+def _dispatch_async_job(job_type: str, fn: Callable[[], Dict[str, Any]]) -> Tuple[Dict[str, Any], int, Dict[str, str]]:
+    """Create a persistent SQLite job, transfer quota reservation ownership, and return 202 Accepted."""
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    uid = getattr(g, "current_user_id", None)
+    uname = getattr(g, "current_user", None)
+    role = getattr(g, "current_role", None)
+    t_org = getattr(g, "target_org", settings.TARGET_ORGANIZATION)
+    t_ind = getattr(g, "target_industry", settings.TARGET_INDUSTRY)
+    job = job_manager.create_job(tenant_id=tid, user_id=uid, username=uname, job_type=job_type)
+    # Transfer quota reservation ownership from HTTP thread to background job thread
+    res_id = getattr(g, "quota_reservation_id", None)
+    g.quota_reservation_id = None
+    job_manager.submit(
+        job["id"],
+        tenant_id=tid,
+        tenant_name=t_org,
+        tenant_industry=t_ind,
+        user_id=uid,
+        username=uname,
+        role=role,
+        fn=fn,
+        reservation_id=res_id,
+        deadline_seconds=settings.ASYNC_JOB_DEADLINE_SECONDS,
+    )
+    body = {
+        "success": True,
+        "job_id": job["id"],
+        "status": job["status"],
+        "links": {
+            "status": f"/api/v1/jobs/{job['id']}",
+            "events": f"/api/v1/jobs/{job['id']}/events",
+        },
+    }
+    headers = {"Location": f"/api/v1/jobs/{job['id']}", "Retry-After": "2"}
+    return body, 202, headers
+
+
+def _execute_run(data: Dict[str, Any], *, allow_async: bool = False, validate_output: bool = False):
     goal = (data.get("goal") or "").strip()
     agent_type = (data.get("agent_type") or "branding").strip()
     provider = settings.DEFAULT_MODEL
     client_ip, _ = _get_client_context()
 
     if not goal:
-        return jsonify({"error": "Goal statement is required"}), 400
+        raise RequestValidationError("Goal statement is required")
+    goal = validate_prompt(goal)
 
-    try:
-        goal = validate_prompt(goal)
-    except PayloadTooLargeError as e:
-        return jsonify({"error": str(e)}), 413
-    except PromptInjectionError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+    def _op():
+        quota_err = _enforce_quotas(fan_out=1)
+        if quota_err:
+            return quota_err
 
-    # Quota check before database writes or LLM invocation
-    quota_err = _enforce_quotas(fan_out=1)
-    if quota_err:
-        return quota_err
+        tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+        t_org = getattr(g, "target_org", settings.TARGET_ORGANIZATION)
+        t_ind = getattr(g, "target_industry", settings.TARGET_INDUSTRY)
+        c_user = getattr(g, "current_user", None)
+        c_uid = getattr(g, "current_user_id", None)
+        req_id = getattr(g, "request_id", None)
 
-    try:
-        res = swarm_engine.run(
-            goal_statement=goal,
-            agent_type=agent_type,
-            provider=provider,
-            client_ip=client_ip,
-        )
-        return jsonify(res)
-    except (UpstreamRateLimitError, GlobalQuotaExhaustedError) as e:
-        return RateLimiter.make_429_response(e.retry_after, message=str(e))
-    except UpstreamProviderError as e:
-        return jsonify({"error": "upstream_provider_error", "message": "Upstream AI provider error. Please try again later."}), e.status_code or 502
-    except PersistenceError:
-        raise
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        res_id = getattr(g, "quota_reservation_id", None)
-        if res_id:
-            rate_limiter.release_reservation(res_id)
+        def _work():
+            res = swarm_engine.run(
+                goal_statement=goal,
+                agent_type=agent_type,
+                provider=provider,
+                client_ip=client_ip,
+                request_id=req_id,
+                tenant_id=tid,
+                target_org=t_org,
+                target_industry=t_ind,
+                created_by=c_user,
+                created_by_user_id=c_uid,
+            )
+            if validate_output:
+                RunResponseSchema.model_validate(res)
+            return res
+
+        if allow_async and _wants_async(data):
+            return _dispatch_async_job("run", _work)
+
+        try:
+            with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
+                return _work(), 200, {}
+        finally:
+            res_id = getattr(g, "quota_reservation_id", None)
+            if res_id:
+                rate_limiter.release_reservation(res_id)
+
+    return _run_idempotent({"goal": goal, "agent_type": agent_type, "async": allow_async and _wants_async(data)}, _op)
+
+
+@app.route("/api/run", methods=["POST"])
+def api_run():
+    data = _request_data(RunRequestSchema)
+    return _execute_run(data, allow_async=False, validate_output=False)
+
+
+@app.route("/api/v1/runs", methods=["POST"])
+def api_v1_runs():
+    data = _request_data(V1RunRequestSchema)
+    return _execute_run(data, allow_async=True, validate_output=True)
+
+
+def _parse_ascii_int_param(raw: Optional[str], *, name: str, default: int, min_value: int = 0) -> int:
+    if raw is None or raw == "":
+        return default
+    cleaned = raw.strip()
+    if not _ASCII_DIGITS_RE.fullmatch(cleaned):
+        raise RequestValidationError(f"Query parameter '{name}' must be a non-negative ASCII integer")
+    val = int(cleaned)
+    if val < min_value:
+        raise RequestValidationError(f"Query parameter '{name}' must be >= {min_value}")
+    return val
 
 
 @app.route("/api/history", methods=["GET"])
 def api_history():
-    limit_arg = request.args.get("limit")
-    offset_arg = request.args.get("offset", "0")
-    limit = int(limit_arg) if limit_arg and limit_arg.isdigit() else None
-    offset = int(offset_arg) if offset_arg and offset_arg.isdigit() else 0
-    return jsonify({"success": True, "history": get_all_decisions(limit=limit, offset=offset)})
+    limit = min(200, _parse_ascii_int_param(request.args.get("limit"), name="limit", default=50, min_value=1))
+    offset = _parse_ascii_int_param(request.args.get("offset"), name="offset", default=0, min_value=0)
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    history = get_all_decisions(limit=limit, offset=offset, tenant_id=tid, include_result=False)
+    total = count_decisions(tenant_id=tid)
+    has_more = (offset + len(history)) < total
+    next_offset = (offset + len(history)) if has_more else None
+    return jsonify({
+        "success": True,
+        "history": history,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+        "next_offset": next_offset,
+    })
 
 
 @app.route("/api/decisions/<decision_id>", methods=["GET"])
 def api_decision_detail(decision_id):
-    decision = get_decision(decision_id)
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    decision = get_decision(decision_id, tenant_id=tid)
     if decision is None:
         return jsonify({"error": "unknown decision"}), 404
     return jsonify({"success": True, "decision": decision})
 
 
+def _execute_decision_review(decision_id: str, data: Dict[str, Any]):
+    reason = data["reason"]
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+
+    def _op():
+        if not review_decision(
+            decision_id,
+            data["status"],
+            g.current_user,
+            reason,
+            reviewer_user_id=getattr(g, "current_user_id", None),
+            tenant_id=tid,
+        ):
+            raise NotFoundError("unknown decision")
+        return {"success": True, "decision": get_decision(decision_id, tenant_id=tid)}, 200, {}
+
+    return _run_idempotent({"decision_id": decision_id, "status": data["status"], "reason": reason}, _op)
+
+
 @app.route("/api/decisions/<decision_id>/review", methods=["POST"])
 def api_decision_review(decision_id):
     data = _request_data(DecisionReviewRequestSchema)
-    reason = data["reason"]
-    if not review_decision(decision_id, data["status"], g.current_user, reason):
-        return jsonify({"error": "unknown decision"}), 404
-    return jsonify({"success": True, "decision": get_decision(decision_id)})
+    return _execute_decision_review(decision_id, data)
+
+
+@app.route("/api/v1/decisions/<decision_id>/review", methods=["POST"])
+def api_v1_decision_review(decision_id):
+    data = _request_data(V1DecisionReviewRequestSchema)
+    return _execute_decision_review(decision_id, data)
 
 
 @app.route("/api/export/markdown", methods=["POST"])
 def api_export_markdown():
     d = _request_data(ExportRequestSchema)
-    decision = d.get("decision") if isinstance(d.get("decision"), dict) else {}
-    positioning = d.get("positioning") if isinstance(d.get("positioning"), dict) else {}
+    raw_decision = d.get("decision") if isinstance(d.get("decision"), dict) else {}
+    decision_id = str(d.get("decision_id") or d.get("id") or raw_decision.get("id") or "").strip()
+    if not decision_id:
+        return jsonify({"error": "decision_id is required"}), 400
+
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    record = get_decision(decision_id, tenant_id=tid)
+    if record is None:
+        return jsonify({"error": "unknown decision"}), 404
+
+    result_obj = record.get("result") if isinstance(record.get("result"), dict) else {}
+    positioning = result_obj.get("positioning") if isinstance(result_obj.get("positioning"), dict) else {}
+    statement = positioning.get("statement") or record.get("selected_option") or ""
     md = (
         f"# Positioning Strategy Brief\n\n"
-        f"**Strategy:** {decision.get('selected_option', 'N/A')}\n"
-        f"**Confidence:** {decision.get('confidence', 'N/A')}\n"
-        f"**Escalated to CMO:** {decision.get('escalated', False)}\n\n"
-        f"## Business Goal\n{d.get('goalStatement', '')}\n\n"
-        f"## Positioning Statement\n{positioning.get('statement', '')}\n\n"
-        f"## Strategic Rationale\n{decision.get('rationale', '')}\n\n"
-        f"## Identified Risks\n{decision.get('risks', '')}\n"
+        f"**Strategy:** {record.get('selected_option') or 'N/A'}\n"
+        f"**Confidence:** {record.get('confidence') or 'N/A'}\n"
+        f"**Escalated to CMO:** {bool(record.get('escalated', False))}\n\n"
+        f"## Business Goal\n{record.get('goal_statement') or ''}\n\n"
+        f"## Positioning Statement\n{statement}\n\n"
+        f"## Strategic Rationale\n{record.get('rationale') or ''}\n\n"
+        f"## Identified Risks\n{record.get('risks') or ''}\n"
     )
-    raw_id = str(decision.get("id") or d.get("id") or "export")
     # Sanitize ID against CRLF injection and hostile header characters
-    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_id).strip("_") or "export"
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", str(record["id"])).strip("_") or "export"
     filename = f"positioning-brief-{safe_id}.md"
     return Response(
         md,
@@ -446,37 +914,69 @@ def api_export_markdown():
 
 @app.route("/api/digest/network", methods=["GET"])
 def api_digest_network():
-    return jsonify({"success": True, **build_network()})
+    return jsonify({
+        "success": True,
+        **build_network(
+            target_org=getattr(g, "target_org", settings.TARGET_ORGANIZATION),
+            tenant_id=getattr(g, "tenant_id", DEFAULT_TENANT_ID),
+        ),
+    })
+
+
+def _execute_digest(data: Dict[str, Any], *, allow_async: bool = False, validate_output: bool = False):
+    provider = settings.DEFAULT_MODEL
+    client_ip, _ = _get_client_context()
+
+    def _op():
+        quota_err = _enforce_quotas(fan_out=6)
+        if quota_err:
+            return quota_err
+
+        tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+        t_org = getattr(g, "target_org", settings.TARGET_ORGANIZATION)
+        t_ind = getattr(g, "target_industry", settings.TARGET_INDUSTRY)
+        req_id = getattr(g, "request_id", None)
+
+        def _work():
+            res = run_digest(
+                provider=provider,
+                client_ip=client_ip,
+                request_id=req_id,
+                tenant_id=tid,
+                target_org=t_org,
+                target_industry=t_ind,
+            )
+            if validate_output:
+                DigestResponseSchema.model_validate(res)
+            return res
+
+        if allow_async and _wants_async(data):
+            return _dispatch_async_job("digest", _work)
+
+        try:
+            with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
+                return _work(), 200, {}
+        finally:
+            res_id = getattr(g, "quota_reservation_id", None)
+            if res_id:
+                rate_limiter.release_reservation(res_id)
+
+    return _run_idempotent({"async": allow_async and _wants_async(data)}, _op)
 
 
 @app.route("/api/digest", methods=["POST"])
 def api_digest():
-    _request_data(DigestRequestSchema)
-    provider = settings.DEFAULT_MODEL
-    client_ip, _ = _get_client_context()
-
-    # Quota check before database reads or LLM invocation (digest fan-out = 6)
-    quota_err = _enforce_quotas(fan_out=6)
-    if quota_err:
-        return quota_err
-
-    try:
-        return jsonify(run_digest(provider=provider, client_ip=client_ip))
-    except (UpstreamRateLimitError, GlobalQuotaExhaustedError) as e:
-        return RateLimiter.make_429_response(e.retry_after, message=str(e))
-    except UpstreamProviderError as e:
-        return jsonify({"error": "upstream_provider_error", "message": "Upstream AI provider error. Please try again later."}), e.status_code or 502
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        res_id = getattr(g, "quota_reservation_id", None)
-        if res_id:
-            rate_limiter.release_reservation(res_id)
+    data = _request_data(DigestRequestSchema)
+    return _execute_digest(data, allow_async=False, validate_output=False)
 
 
-@app.route("/api/chat", methods=["POST"])
-def api_chat():
-    data = _request_data(ChatRequestSchema)
+@app.route("/api/v1/digest", methods=["POST"])
+def api_v1_digest():
+    data = _request_data(V1DigestRequestSchema)
+    return _execute_digest(data, allow_async=True, validate_output=True)
+
+
+def _execute_chat(data: Dict[str, Any], *, validate_output: bool = False):
     message = (data.get("message") or "").strip()
     provider = settings.DEFAULT_MODEL
     agent_type = (data.get("agent") or "branding").strip()
@@ -484,49 +984,64 @@ def api_chat():
     client_ip, _ = _get_client_context()
 
     if not message:
-        return jsonify({"error": "message is required"}), 400
+        raise RequestValidationError("message is required")
+    message = validate_prompt(message)
 
-    try:
-        message = validate_prompt(message)
-    except PayloadTooLargeError as e:
-        return jsonify({"error": str(e)}), 413
-    except PromptInjectionError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+    if agent_type not in AGENT_REGISTRY:
+        raise RequestValidationError(f"unknown agent: {agent_type}")
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    if thread_id:
+        existing_thread = store.get_thread(thread_id, tenant_id=tid)
+        expected_ns = store.agent_ns(agent_type, tenant_id=tid)
+        if existing_thread is None or existing_thread.get("namespace") != expected_ns:
+            raise RequestValidationError("unknown thread for agent")
 
-    # Quota check before database writes or LLM invocation
-    quota_err = _enforce_quotas(fan_out=1)
-    if quota_err:
-        return quota_err
+    def _op():
+        quota_err = _enforce_quotas(fan_out=1)
+        if quota_err:
+            return quota_err
+        try:
+            with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
+                res = run_chat(
+                    agent_type=agent_type,
+                    message=message,
+                    thread_id=thread_id,
+                    provider=provider,
+                    client_ip=client_ip,
+                    request_id=getattr(g, "request_id", None),
+                    tenant_id=tid,
+                    target_org=getattr(g, "target_org", settings.TARGET_ORGANIZATION),
+                    target_industry=getattr(g, "target_industry", settings.TARGET_INDUSTRY),
+                    created_by=getattr(g, "current_user", None),
+                    created_by_user_id=getattr(g, "current_user_id", None),
+                )
+            if validate_output:
+                ChatOutputSchema.model_validate(res)
+            return res, 200, {}
+        except ValueError as e:
+            raise RequestValidationError(str(e)) from None
+        finally:
+            res_id = getattr(g, "quota_reservation_id", None)
+            if res_id:
+                rate_limiter.release_reservation(res_id)
 
-    try:
-        return jsonify(
-            run_chat(
-                agent_type=agent_type,
-                message=message,
-                thread_id=thread_id,
-                provider=provider,
-                client_ip=client_ip,
-            )
-        )
-    except (UpstreamRateLimitError, GlobalQuotaExhaustedError) as e:
-        return RateLimiter.make_429_response(e.retry_after, message=str(e))
-    except UpstreamProviderError as e:
-        return jsonify({"error": "upstream_provider_error", "message": "Upstream AI provider error. Please try again later."}), e.status_code or 502
-    except PersistenceError:
-        raise
-    except ValueError as e:  # unknown agent / unknown thread / empty message
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        res_id = getattr(g, "quota_reservation_id", None)
-        if res_id:
-            rate_limiter.release_reservation(res_id)
+    return _run_idempotent({"agent": agent_type, "message": message, "thread_id": thread_id}, _op)
+
+
+@app.route("/api/chat", methods=["POST"])
+def api_chat():
+    data = _request_data(ChatRequestSchema)
+    return _execute_chat(data, validate_output=False)
+
+
+@app.route("/api/v1/chat", methods=["POST"])
+def api_v1_chat():
+    data = _request_data(V1ChatRequestSchema)
+    return _execute_chat(data, validate_output=True)
 
 
 def _namespace_from_args():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
     pair = (request.args.get("agents") or "").strip()
     if pair:
         members = [a.strip() for a in pair.split(",") if a.strip()]
@@ -535,16 +1050,17 @@ def _namespace_from_args():
         for a in members:
             if a not in AGENT_REGISTRY:
                 raise ValueError(f"unknown agent: {a}")
-        return store.triage_ns(*members)
+        return store.triage_ns(*members, tenant_id=tid)
 
     agent = (request.args.get("agent") or "branding").strip()
     if agent not in AGENT_REGISTRY:
         raise ValueError(f"unknown agent: {agent}")
-    return store.agent_ns(agent)
+    return store.agent_ns(agent, tenant_id=tid)
 
 
 @app.route("/api/chat/threads", methods=["GET"])
 def api_chat_threads():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
     try:
         namespace = _namespace_from_args()
     except ValueError as e:
@@ -552,20 +1068,22 @@ def api_chat_threads():
     return jsonify({
         "success": True,
         "namespace": namespace,
-        "threads": store.list_threads(namespace),
+        "threads": store.list_threads(namespace, tenant_id=tid),
     })
 
 
 @app.route("/api/chat/thread/<thread_id>", methods=["GET"])
 def api_chat_thread(thread_id):
-    thread = store.get_thread(thread_id)
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    thread = store.get_thread(thread_id, tenant_id=tid)
     if thread is None:
         return jsonify({"error": "unknown thread"}), 404
-    return jsonify({"success": True, "thread": thread, "turns": store.get_turns(thread_id)})
+    return jsonify({"success": True, "thread": thread, "turns": store.get_turns(thread_id, tenant_id=tid)})
 
 
 @app.route("/api/memory", methods=["GET"])
 def api_memory():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
     try:
         namespace = _namespace_from_args()
     except ValueError as e:
@@ -573,13 +1091,11 @@ def api_memory():
     return jsonify({
         "success": True,
         "namespace": namespace,
-        "memories": store.list_memories(namespace),
+        "memories": store.list_memories(namespace, tenant_id=tid),
     })
 
 
-@app.route("/api/triage", methods=["POST"])
-def api_triage():
-    data = _request_data(TriageRequestSchema)
+def _execute_triage(data: Dict[str, Any], *, allow_async: bool = False, validate_output: bool = False):
     message = (data.get("message") or "").strip()
     agents = data.get("agents") or []
     provider = settings.DEFAULT_MODEL
@@ -587,46 +1103,110 @@ def api_triage():
     client_ip, _ = _get_client_context()
 
     if not message:
-        return jsonify({"error": "message is required"}), 400
+        raise RequestValidationError("message is required")
+    message = validate_prompt(message)
 
-    try:
-        message = validate_prompt(message)
-    except PayloadTooLargeError as e:
-        return jsonify({"error": str(e)}), 413
-    except PromptInjectionError as e:
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
+    if len(agents) != 2 or agents[0] == agents[1] or any(a not in AGENT_REGISTRY for a in agents):
+        raise RequestValidationError("two distinct valid agents are required")
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    if thread_id:
+        existing_thread = store.get_thread(thread_id, tenant_id=tid)
+        expected_ns = store.triage_ns(*agents, tenant_id=tid)
+        if existing_thread is None or existing_thread.get("namespace") != expected_ns:
+            raise RequestValidationError("unknown thread for triage pair")
 
-    # Quota check before database writes or LLM invocation (triage fan-out = 3)
-    quota_err = _enforce_quotas(fan_out=3)
-    if quota_err:
-        return quota_err
+    def _op():
+        quota_err = _enforce_quotas(fan_out=3)
+        if quota_err:
+            return quota_err
 
-    try:
-        return jsonify(
-            run_triage(
+        t_org = getattr(g, "target_org", settings.TARGET_ORGANIZATION)
+        t_ind = getattr(g, "target_industry", settings.TARGET_INDUSTRY)
+        c_user = getattr(g, "current_user", None)
+        c_uid = getattr(g, "current_user_id", None)
+        req_id = getattr(g, "request_id", None)
+
+        def _work():
+            res = run_triage(
                 agents=agents,
                 message=message,
                 thread_id=thread_id,
                 provider=provider,
                 client_ip=client_ip,
+                request_id=req_id,
+                tenant_id=tid,
+                target_org=t_org,
+                target_industry=t_ind,
+                created_by=c_user,
+                created_by_user_id=c_uid,
             )
+            if validate_output:
+                TriageOutputSchema.model_validate(res)
+            return res
+
+        if allow_async and _wants_async(data):
+            return _dispatch_async_job("triage", _work)
+
+        try:
+            with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
+                return _work(), 200, {}
+        except ValueError as e:
+            raise RequestValidationError(str(e)) from None
+        finally:
+            res_id = getattr(g, "quota_reservation_id", None)
+            if res_id:
+                rate_limiter.release_reservation(res_id)
+
+    return _run_idempotent(
+        {"agents": agents, "message": message, "thread_id": thread_id, "async": allow_async and _wants_async(data)},
+        _op,
+    )
+
+
+@app.route("/api/triage", methods=["POST"])
+def api_triage():
+    data = _request_data(TriageRequestSchema)
+    return _execute_triage(data, allow_async=False, validate_output=False)
+
+
+@app.route("/api/v1/triage", methods=["POST"])
+def api_v1_triage():
+    data = _request_data(V1TriageRequestSchema)
+    return _execute_triage(data, allow_async=True, validate_output=True)
+
+
+@app.route("/api/v1/jobs/<job_id>", methods=["GET"])
+def api_v1_job_status(job_id):
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    job = job_manager.get_job(job_id, tenant_id=tid)
+    if job is None:
+        raise NotFoundError("unknown job")
+    return jsonify({"success": True, "job": job})
+
+
+@app.route("/api/v1/jobs/<job_id>/events", methods=["GET"])
+def api_v1_job_events(job_id):
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    job = job_manager.get_job(job_id, tenant_id=tid)
+    if job is None:
+        raise NotFoundError("unknown job")
+    stream = stream_with_context(
+        job_manager.stream_events(
+            job_id,
+            tenant_id=tid,
+            poll_interval=0.1,
+            keepalive_seconds=15.0,
+            max_duration=settings.ASYNC_JOB_DEADLINE_SECONDS,
         )
-    except (UpstreamRateLimitError, GlobalQuotaExhaustedError) as e:
-        return RateLimiter.make_429_response(e.retry_after, message=str(e))
-    except UpstreamProviderError as e:
-        return jsonify({"error": "upstream_provider_error", "message": "Upstream AI provider error. Please try again later."}), e.status_code or 502
-    except PersistenceError:
-        raise
-    except ValueError as e:  # bad pair / unknown agent / empty message / wrong thread
-        return jsonify({"error": str(e)}), 400
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        res_id = getattr(g, "quota_reservation_id", None)
-        if res_id:
-            rate_limiter.release_reservation(res_id)
+    )
+    return Response(
+        stream,
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store, private",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/")
@@ -634,6 +1214,16 @@ def service_info():
     return jsonify({"service": settings.PROJECT_NAME, "health": "/api/health"})
 
 
+@app.errorhandler(404)
+def serve_not_found(error):
+    if request.path.startswith("/api/"):
+        return _error_response("not_found", "API endpoint not found", 404)
+    return error
+
+
 if __name__ == "__main__":
+    from app.db.bootstrap import bootstrap
+
+    bootstrap()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port, debug=False)

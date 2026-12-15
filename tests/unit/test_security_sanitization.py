@@ -8,7 +8,6 @@ from app.core.security import (
     clean_invisible_characters,
     normalize_homoglyphs,
     detect_prompt_injection,
-    sanitize_prompt,
     validate_prompt,
     PayloadTooLargeError,
     PromptInjectionError,
@@ -135,7 +134,9 @@ def test_api_run_enforces_length_limit():
         content_type="application/json",
     )
     assert res.status_code == 413
-    assert "exceeds maximum allowed length" in res.get_json()["error"]
+    body = res.get_json()
+    assert body["error"] == "payload_too_large"
+    assert "exceeds maximum allowed length" in body["message"]
 
 
 def test_api_run_enforces_injection_rejection():
@@ -151,7 +152,9 @@ def test_api_run_enforces_injection_rejection():
         content_type="application/json",
     )
     assert res.status_code == 400
-    assert "Adversarial prompt injection pattern detected" in res.get_json()["error"]
+    body = res.get_json()
+    assert body["error"] == "prompt_injection"
+    assert "Adversarial prompt injection pattern detected" in body["message"]
 
 
 def test_api_payload_bomb_rejected_by_max_content_length():

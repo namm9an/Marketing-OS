@@ -2,16 +2,20 @@
 Security Guardrails & Input Sanitization (Enterprise Hardening)
 """
 
+import hashlib
+import logging
 import re
 import secrets
 import sqlite3
-import threading
 import time
 import unicodedata
 from pathlib import Path
 from typing import Tuple, Optional, Dict, Any, List
 
-from app.db.database import retry_on_locked
+from app.core.exceptions import AppException, PersistenceError
+from app.db.database import retry_on_locked, safe_rollback as _safe_rollback
+
+log = logging.getLogger(__name__)
 
 
 # Invisible and zero-width character regex
@@ -39,19 +43,22 @@ MAX_PROMPT_LENGTH = 4000
 MAX_PAYLOAD_BYTES = 64 * 1024  # 64 KB
 
 
-class SecurityError(Exception):
+class SecurityError(AppException):
     """Base security exception."""
     status_code: int = 400
+    error_code: str = "security_error"
 
 
 class PayloadTooLargeError(SecurityError):
     """Raised when prompt exceeds maximum character limit."""
     status_code: int = 413
+    error_code: str = "payload_too_large"
 
 
 class PromptInjectionError(SecurityError):
     """Raised when adversarial prompt injection is detected."""
     status_code: int = 400
+    error_code: str = "prompt_injection"
 
 
 # Comprehensive cross-script homoglyph map (Cyrillic, Greek, lookalikes -> Latin)
@@ -113,20 +120,6 @@ def detect_prompt_injection(text: str) -> Tuple[bool, Optional[str]]:
     return False, None
 
 
-def sanitize_prompt(text: str) -> str:
-    """
-    Sanitize prompt: strip zero-width characters and neutralize detected injection triggers.
-    """
-    if not text:
-        return ""
-
-    cleaned = clean_invisible_characters(text)
-    for pattern in _INJECTION_PATTERNS:
-        cleaned = pattern.sub("[FILTERED_PROMPT_INJECTION]", cleaned)
-
-    return cleaned.strip()
-
-
 def validate_prompt(text: str, max_chars: int = MAX_PROMPT_LENGTH) -> str:
     """
     Enforce boundary rules on prompt strings:
@@ -173,7 +166,11 @@ class SessionStore:
         self.default_ttl = default_ttl_seconds
         self.max_sessions = max_sessions
         self._db_path = db_path
-        self._lock = threading.Lock()
+
+    @staticmethod
+    def hash_token(token: str) -> str:
+        """Return SHA-256 hex digest of an opaque session token; never store raw tokens in DB."""
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     @property
     def db_path(self) -> Path:
@@ -182,29 +179,47 @@ class SessionStore:
         from app.core.config import settings
         return settings.DB_PATH
 
-    def _get_conn(self, timeout: float = 10.0) -> sqlite3.Connection:
-        from app.db.database import init_db
-        init_db()
+    def _get_conn(self, timeout: float = 10.0, *, read_only: bool = False) -> sqlite3.Connection:
+        if read_only:
+            if not self.db_path.is_file():
+                raise sqlite3.OperationalError("Session database is not initialized")
+        else:
+            from app.db.database import init_db
+            init_db()
         conn = sqlite3.connect(str(self.db_path), timeout=timeout, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            if not read_only:
+                conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute(f"PRAGMA busy_timeout = {max(1, int(timeout * 1000))};")
+            if not read_only:
+                conn.execute("PRAGMA synchronous = NORMAL;")
+            return conn
+        except Exception:
+            conn.close()
+            raise
 
     @retry_on_locked()
-    def create_session(self, username: str, ttl_seconds: Optional[int] = None) -> str:
-        ttl = ttl_seconds if ttl_seconds is not None else self.default_ttl
-        token = secrets.token_urlsafe(32)
-        created_at = time.time()
-        expires_at = created_at + ttl
+    def _create_session_db(
+        self,
+        token_hash: str,
+        username: str,
+        created_at: float,
+        expires_at: float,
+        *,
+        user_id: Optional[str] = None,
+        tenant_id: str = "default",
+        role: str = "viewer",
+        csrf_token: Optional[str] = None,
+    ) -> None:
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (created_at,))
             conn.execute(
-                "INSERT INTO sessions (token, username, created_at, expires_at) VALUES (?, ?, ?, ?)",
-                (token, username, created_at, expires_at),
+                "INSERT INTO sessions (token, username, user_id, tenant_id, role, csrf_token, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (token_hash, username, user_id, tenant_id, role, csrf_token, created_at, expires_at),
             )
             if self.max_sessions > 0:
                 count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
@@ -216,70 +231,145 @@ class SessionStore:
                     )
             conn.execute("COMMIT")
         except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            _safe_rollback(conn)
             raise
         finally:
             conn.close()
+
+    def create_session(
+        self,
+        username: str,
+        ttl_seconds: Optional[int] = None,
+        *,
+        user_id: Optional[str] = None,
+        tenant_id: str = "default",
+        role: str = "viewer",
+        csrf_token: Optional[str] = None,
+    ) -> str:
+        from app.core.auth import VALID_ROLES
+
+        if role not in VALID_ROLES:
+            raise ValueError(f"Invalid session role: {role!r}")
+        ttl = ttl_seconds if ttl_seconds is not None else self.default_ttl
+        token = secrets.token_urlsafe(32)
+        token_hash = self.hash_token(token)
+        eff_csrf = csrf_token if csrf_token is not None else secrets.token_urlsafe(32)
+        created_at = time.time()
+        expires_at = created_at + ttl
+        try:
+            self._create_session_db(
+                token_hash,
+                username,
+                created_at,
+                expires_at,
+                user_id=user_id,
+                tenant_id=tenant_id,
+                role=role,
+                csrf_token=eff_csrf,
+            )
+        except sqlite3.Error as exc:
+            log.exception("Session creation failed due to database error")
+            raise PersistenceError("Session store unavailable") from exc
         return token
 
     @retry_on_locked()
+    def _validate_session_db(self, token_hash: str, now: float) -> Optional[Dict[str, Any]]:
+        conn = self._get_conn(read_only=True)
+        try:
+            # Plain SELECT avoids taking an exclusive BEGIN IMMEDIATE write lock on every GET.
+            row = conn.execute(
+                "SELECT token, username, user_id, tenant_id, role, csrf_token, created_at, expires_at "
+                "FROM sessions WHERE token = ?",
+                (token_hash,),
+            ).fetchone()
+            if row is None:
+                return None
+            if now >= row["expires_at"]:
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
+                    conn.execute("COMMIT")
+                except Exception:
+                    _safe_rollback(conn)
+                    raise
+                return None
+            return {
+                "username": row["username"],
+                "user_id": row["user_id"],
+                "tenant_id": row["tenant_id"] or "default",
+                "role": row["role"] or "",
+                "csrf_token": row["csrf_token"] or "",
+                "created_at": row["created_at"],
+                "expires_at": row["expires_at"],
+            }
+        finally:
+            conn.close()
+
     def validate_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
         if not token or not isinstance(token, str):
             return None
         # Explicitly reject old static cookie
         if token == "authenticated_admin":
             return None
-        now = time.time()
-        conn = self._get_conn()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT token, username, created_at, expires_at FROM sessions WHERE token = ?",
-                (token,),
-            ).fetchone()
-            if row is None:
-                conn.execute("COMMIT")
-                return None
-            if now > row["expires_at"]:
-                conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-                conn.execute("COMMIT")
-                return None
-            conn.execute("COMMIT")
-            return {
-                "username": row["username"],
-                "created_at": row["created_at"],
-                "expires_at": row["expires_at"],
-            }
-        except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            token_hash = self.hash_token(token)
+        except UnicodeEncodeError:
             return None
-        finally:
-            conn.close()
+        try:
+            return self._validate_session_db(token_hash, time.time())
+        except sqlite3.Error as exc:
+            log.exception("Session validation failed due to database error")
+            raise PersistenceError("Session store unavailable") from exc
 
     @retry_on_locked()
-    def revoke_session(self, token: Optional[str]) -> bool:
-        if not token or not isinstance(token, str):
-            return False
+    def _revoke_session_db(self, token_hash: str) -> bool:
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            cursor = conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
             conn.execute("COMMIT")
             return cursor.rowcount > 0
         except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            return False
+            _safe_rollback(conn)
+            raise
         finally:
             conn.close()
+
+    def revoke_session(self, token: Optional[str]) -> bool:
+        if not token or not isinstance(token, str):
+            return False
+        try:
+            token_hash = self.hash_token(token)
+        except UnicodeEncodeError:
+            return False
+        try:
+            return self._revoke_session_db(token_hash)
+        except sqlite3.Error as exc:
+            log.exception("Session revocation failed due to database error")
+            raise PersistenceError("Could not revoke session") from exc
+
+    @retry_on_locked()
+    def _revoke_user_sessions_db(self, user_id: str) -> int:
+        conn = self._get_conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.execute("COMMIT")
+            return cursor.rowcount
+        except Exception:
+            _safe_rollback(conn)
+            raise
+        finally:
+            conn.close()
+
+    def revoke_user_sessions(self, user_id: str) -> int:
+        if not user_id:
+            return 0
+        try:
+            return self._revoke_user_sessions_db(user_id)
+        except sqlite3.Error as exc:
+            log.exception("User session revocation failed due to database error")
+            raise PersistenceError("Could not revoke user sessions") from exc
 
     @retry_on_locked()
     def reset(self) -> None:
@@ -289,10 +379,8 @@ class SessionStore:
             conn.execute("DELETE FROM sessions")
             conn.execute("COMMIT")
         except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            _safe_rollback(conn)
+            raise
         finally:
             conn.close()
 
@@ -314,7 +402,6 @@ class LoginRateLimiter:
         self._window_seconds = window_seconds
         self.max_buckets = max_buckets
         self._db_path = db_path
-        self._lock = threading.Lock()
 
     @property
     def db_path(self) -> Path:
@@ -323,15 +410,25 @@ class LoginRateLimiter:
         from app.core.config import settings
         return settings.DB_PATH
 
-    def _get_conn(self, timeout: float = 10.0) -> sqlite3.Connection:
-        from app.db.database import init_db
-        init_db()
+    def _get_conn(self, timeout: float = 10.0, *, read_only: bool = False) -> sqlite3.Connection:
+        if read_only:
+            if not self.db_path.is_file():
+                raise sqlite3.OperationalError("Login rate-limit database is not initialized")
+        else:
+            from app.db.database import init_db
+            init_db()
         conn = sqlite3.connect(str(self.db_path), timeout=timeout, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            if not read_only:
+                conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute(f"PRAGMA busy_timeout = {max(1, int(timeout * 1000))};")
+            if not read_only:
+                conn.execute("PRAGMA synchronous = NORMAL;")
+            return conn
+        except Exception:
+            conn.close()
+            raise
 
     @property
     def max_attempts(self) -> int:
@@ -363,64 +460,62 @@ class LoginRateLimiter:
 
     @property
     def _failures(self) -> Dict[str, List[float]]:
-        """Backward-compatible inspection property reflecting SQLite login_failures table."""
-        try:
-            conn = self._get_conn()
-            try:
-                rows = conn.execute(
-                    "SELECT ip, attempted_at FROM login_failures ORDER BY attempted_at ASC"
-                ).fetchall()
-                res: Dict[str, List[float]] = {}
-                for r in rows:
-                    res.setdefault(r["ip"], []).append(float(r["attempted_at"]))
-                return res
-            finally:
-                conn.close()
-        except Exception:
-            return {}
-
-    @_failures.setter
-    def _failures(self, val: Any) -> None:
-        pass
-
-    @retry_on_locked()
-    def check(self, ip: str, now: Optional[float] = None) -> Tuple[bool, int]:
-        t = time.time() if now is None else now
-        cutoff = t - self.window_seconds
+        """Read-only inspection property reflecting SQLite login_failures table."""
         conn = self._get_conn()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM login_failures WHERE attempted_at <= ?", (cutoff,))
             rows = conn.execute(
-                "SELECT attempted_at FROM login_failures WHERE ip = ? AND attempted_at > ? ORDER BY attempted_at ASC",
-                (ip, cutoff),
+                "SELECT ip, attempted_at FROM login_failures ORDER BY attempted_at ASC"
             ).fetchall()
-            conn.execute("COMMIT")
-            if len(rows) >= self.max_attempts:
-                earliest = rows[0]["attempted_at"]
-                retry_after = max(1, int(self.window_seconds - (t - earliest)))
-                return False, retry_after
-            return True, 0
-        except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
-            raise
+            res: Dict[str, List[float]] = {}
+            for r in rows:
+                res.setdefault(r["ip"], []).append(float(r["attempted_at"]))
+            return res
         finally:
             conn.close()
 
     @retry_on_locked()
-    def record_failure_if_allowed(self, ip: str, now: Optional[float] = None) -> Tuple[bool, int]:
-        """
-        Atomically admit one failed login attempt or reject it once the window is full.
+    def _check_db(self, ip: str, t: float, cutoff: float) -> Tuple[bool, int]:
+        conn = self._get_conn(read_only=True)
+        try:
+            # Plain SELECT avoids taking an exclusive write lock on login checks.
+            rows = conn.execute(
+                "SELECT attempted_at FROM login_failures WHERE ip = ? AND attempted_at > ? ORDER BY attempted_at ASC",
+                (ip, cutoff),
+            ).fetchall()
+            if len(rows) >= self.max_attempts:
+                earliest = rows[0]["attempted_at"]
+                retry_after = max(1, int(self.window_seconds - (t - earliest)))
+                return False, retry_after
+            # Fail closed for unrecorded IPs if every bucket slot holds an active lockout.
+            if not rows and self.max_buckets > 0:
+                locked_buckets = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM (
+                        SELECT ip FROM login_failures
+                        WHERE attempted_at > ?
+                        GROUP BY ip
+                        HAVING COUNT(*) >= ?
+                    )
+                    """,
+                    (cutoff, self.max_attempts),
+                ).fetchone()[0]
+                if locked_buckets >= self.max_buckets:
+                    return False, self.window_seconds
+            return True, 0
+        finally:
+            conn.close()
 
-        This is intentionally a single transaction rather than a separate check followed
-        by a write, so concurrent WSGI workers cannot all observe stale capacity and
-        admit an unlimited burst of password guesses.
-        """
+    def check(self, ip: str, now: Optional[float] = None) -> Tuple[bool, int]:
         t = time.time() if now is None else now
         cutoff = t - self.window_seconds
+        try:
+            return self._check_db(ip, t, cutoff)
+        except sqlite3.Error as exc:
+            log.exception("Login rate-limit check failed due to database error")
+            raise PersistenceError("Login rate limiter unavailable") from exc
+
+    @retry_on_locked()
+    def _record_failure_if_allowed_db(self, ip: str, t: float, cutoff: float) -> Tuple[bool, int]:
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -436,51 +531,81 @@ class LoginRateLimiter:
                 conn.execute("COMMIT")
                 return False, retry_after
 
-            conn.execute("INSERT INTO login_failures (ip, attempted_at) VALUES (?, ?)", (ip, t))
-            if self.max_buckets > 0:
+            if self.max_buckets > 0 and not rows:
                 count_ips = conn.execute(
                     "SELECT COUNT(DISTINCT ip) FROM login_failures"
                 ).fetchone()[0]
-                if count_ips > self.max_buckets:
-                    excess = count_ips - self.max_buckets
-                    conn.execute(
-                        """
-                        DELETE FROM login_failures WHERE ip IN (
-                            SELECT ip FROM login_failures GROUP BY ip ORDER BY MIN(attempted_at) ASC LIMIT ?
-                        )
-                        """,
-                        (excess,),
+                if count_ips >= self.max_buckets:
+                    needed = count_ips - self.max_buckets + 1
+                    evict_candidates = [
+                        r["ip"]
+                        for r in conn.execute(
+                            """
+                            SELECT ip FROM login_failures
+                            GROUP BY ip
+                            HAVING COUNT(*) < ?
+                            ORDER BY MIN(attempted_at) ASC
+                            LIMIT ?
+                            """,
+                            (self.max_attempts, needed),
+                        ).fetchall()
+                    ]
+                    if len(evict_candidates) < needed:
+                        # Not enough non-locked buckets to free capacity; fail closed rather than evicting a lockout.
+                        conn.execute("COMMIT")
+                        return False, self.window_seconds
+                    conn.executemany(
+                        "DELETE FROM login_failures WHERE ip = ?",
+                        ((evict_ip,) for evict_ip in evict_candidates),
                     )
+
+            conn.execute("INSERT INTO login_failures (ip, attempted_at) VALUES (?, ?)", (ip, t))
             conn.execute("COMMIT")
             return True, 0
         except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            _safe_rollback(conn)
             raise
         finally:
             conn.close()
+
+    def record_failure_if_allowed(self, ip: str, now: Optional[float] = None) -> Tuple[bool, int]:
+        """
+        Atomically admit one failed login attempt or reject it once the window is full.
+
+        Active lockouts (IPs at or above max_attempts) are never evicted when max_buckets is full;
+        only expired rows or oldest non-locked buckets may be pruned, failing closed if full of lockouts.
+        """
+        t = time.time() if now is None else now
+        cutoff = t - self.window_seconds
+        try:
+            return self._record_failure_if_allowed_db(ip, t, cutoff)
+        except sqlite3.Error as exc:
+            log.exception("Login rate-limit record failed due to database error")
+            raise PersistenceError("Login rate limiter unavailable") from exc
 
     def record_failure(self, ip: str, now: Optional[float] = None) -> None:
         """Backward-compatible wrapper; callers needing a decision use the atomic method."""
         self.record_failure_if_allowed(ip, now=now)
 
     @retry_on_locked()
-    def record_success(self, ip: str) -> None:
+    def _record_success_db(self, ip: str) -> None:
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DELETE FROM login_failures WHERE ip = ?", (ip,))
             conn.execute("COMMIT")
         except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            _safe_rollback(conn)
             raise
         finally:
             conn.close()
+
+    def record_success(self, ip: str) -> None:
+        try:
+            self._record_success_db(ip)
+        except sqlite3.Error as exc:
+            log.exception("Login rate-limit clear failed due to database error")
+            raise PersistenceError("Login rate limiter unavailable") from exc
 
     @retry_on_locked()
     def reset(self) -> None:
@@ -490,10 +615,7 @@ class LoginRateLimiter:
             conn.execute("DELETE FROM login_failures")
             conn.execute("COMMIT")
         except Exception:
-            try:
-                conn.execute("ROLLBACK")
-            except Exception:
-                pass
+            _safe_rollback(conn)
             raise
         finally:
             conn.close()

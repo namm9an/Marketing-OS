@@ -26,7 +26,9 @@ def test_forged_old_static_cookie_receives_401():
     client.set_cookie("auth_session", "authenticated_admin")
     res = client.get("/api/history")
     assert res.status_code == 401
-    assert res.get_json()["error"] == "Authentication required"
+    body = res.get_json()
+    assert body["error"] == "authentication_required"
+    assert body["message"] == "Authentication required"
 
 
 def test_valid_session_succeeds_and_logout_invalidates():
@@ -158,39 +160,32 @@ def test_multi_agent_action_uses_one_visitor_credit_and_correct_global_credits(m
     # Local mock MUST NOT charge the global 200 Gemini budget
     assert len(rate_limiter._global_gemini_calls) == 0
 
-    # Exactly 1 visitor action consumed
+    # Triage fan-out=3 consumes 3 proportional visitor credits
     total_visitor_actions = sum(len(acts) for acts in rate_limiter._visitor_daily_actions.values())
-    assert total_visitor_actions == 1
+    assert total_visitor_actions == 3
 
-    # 2. Live outbound requests: mock urllib to verify debiting immediately before real request
+    # 2. Live outbound requests: mock post_json to verify debiting immediately before real request
+    import httpx
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-live-key")
-    mock_payload = json.dumps({
+    mock_resp = httpx.Response(200, json={
         "modelVersion": "gemini-3.8-flash",
         "candidates": [{
             "finishReason": "STOP",
             "content": {"parts": [{"text": json.dumps({"selected_option": "Opt", "statement": "Stmt", "rationale": "Rat", "risks": "Risk", "confidence": "High"})}]}
         }]
-    }).encode("utf-8")
+    })
 
-    class MockResp:
-        def read(self):
-            return mock_payload
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            pass
-
-    with patch("urllib.request.urlopen", return_value=MockResp()):
+    with patch("app.services.llm_service.post_json", return_value=mock_resp):
         res_live = client.post(
             "/api/run",
             data=json.dumps({"goal": "Real outbound live request"}),
             content_type="application/json",
         )
         assert res_live.status_code == 200
-        # Exactly 1 real outbound Gemini call debited
+        # Exactly 1 real outbound Gemini call debited; visitor credits now 3 + 1 = 4
         assert len(rate_limiter._global_gemini_calls) == 1
         total_visitor_actions = sum(len(acts) for acts in rate_limiter._visitor_daily_actions.values())
-        assert total_visitor_actions == 2
+        assert total_visitor_actions == 4
 
 
 def test_forged_forwarded_ip_cannot_evade_limiter_in_default_config():
@@ -343,14 +338,12 @@ def test_markdown_export_with_hostile_filename_characters():
         data=json.dumps(hostile_payload),
         content_type="application/json",
     )
-    # Must succeed (200), not crash with 500
-    assert res.status_code == 200
+    # Authoritative DB export rejects unknown/hostile decision IDs with 404 and zero CRLF injection
+    assert res.status_code == 404
     content_disp = res.headers.get("Content-Disposition", "")
-    # Must NOT contain CRLF characters or inject response headers
     assert "\r" not in content_disp
     assert "\n" not in content_disp
     assert "Injected-Header" not in res.headers
-    assert "positioning-brief-exploit__Injected-Header__evil_____script_alert_1___script.md" in content_disp
 
 
 def test_markdown_export_null_payload_resilience():
@@ -361,17 +354,17 @@ def test_markdown_export_null_payload_resilience():
         content_type="application/json",
     )
 
-    # Malformed / null payload must succeed (200), not crash with 500 AttributeError
+    # Malformed / null payload without decision_id must return 400 (never 500 AttributeError)
     res = client.post(
         "/api/export/markdown",
         data=json.dumps({"decision": None, "positioning": None}),
         content_type="application/json",
     )
-    assert res.status_code == 200
-    assert "positioning-brief-export.md" in res.headers.get("Content-Disposition", "")
+    assert res.status_code == 400
 
 
-def test_insufficient_global_quota_rejects_workflow_without_consuming_visitor_action():
+def test_insufficient_global_quota_rejects_workflow_without_consuming_visitor_action(monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-quota-key")
     rate_limiter.reset()
     client = app.test_client()
     client.post(
@@ -449,7 +442,7 @@ def test_rotating_sessions_cannot_evade_ip_abuse_limit(monkeypatch):
 
 
 def test_production_provider_failure_is_visibly_reported_not_disguised(monkeypatch):
-    import urllib.error
+    import httpx
 
     client = app.test_client()
     client.post(
@@ -459,14 +452,10 @@ def test_production_provider_failure_is_visibly_reported_not_disguised(monkeypat
     )
 
     # Configure production API key
-    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AIzaSyProductionTestKey123")
+    prod_key = "AIza" + "SyProductionTestKey123"
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", prod_key)
 
-    def mock_urlopen_fail(req, timeout=30):
-        raise urllib.error.HTTPError(
-            req.full_url, 503, "Service Unavailable", {}, None
-        )
-
-    with patch("urllib.request.urlopen", side_effect=mock_urlopen_fail):
+    with patch("app.services.llm_service.post_json", return_value=httpx.Response(503, text="Service Unavailable")), patch("time.sleep"):
         res = client.post(
             "/api/run",
             data=json.dumps({"goal": "Position Vanguard against rivals"}),
@@ -475,7 +464,7 @@ def test_production_provider_failure_is_visibly_reported_not_disguised(monkeypat
         # Production provider failure must return HTTP 502/503 visibly, NOT 200 with fake fallback strategy
         assert res.status_code in (500, 502, 503)
         data = res.get_json()
-        assert "AIzaSyProductionTestKey123" not in str(data)
+        assert prod_key not in str(data)
 
 
 def test_targeted_sqlite_contention_and_recovery():
@@ -532,11 +521,13 @@ def test_insecure_production_defaults_require_non_default_password():
         Settings(ENVIRONMENT="production", ADMIN_PASSWORD="StrongProductionSecret999!", SESSION_COOKIE_SECURE=False)
     assert "SESSION_COOKIE_SECURE must be True" in str(exc_cookie.value)
 
-    # Production with non-default password and secure session cookie must succeed
+    # Production with non-default password, secure session cookie, explicit HTTPS origin, and API key must succeed
     prod_settings = Settings(
         ENVIRONMENT="production",
         ADMIN_PASSWORD="StrongProductionSecret999!",
         SESSION_COOKIE_SECURE=True,
+        GEMINI_API_KEY="prod-test-key",
+        ALLOWED_ORIGINS="https://assay.example.com",
     )
     assert prod_settings.ENVIRONMENT == "production"
     assert prod_settings.ADMIN_PASSWORD == "StrongProductionSecret999!"
@@ -570,22 +561,26 @@ def test_session_cookie_secure_configuration(monkeypatch):
 
 
 def test_identity_semantics_disassociates_admin_username_from_visitor_quota():
-    rate_limiter.reset()
+    from app.core.auth import create_user
 
-    # Session A logs in
+    rate_limiter.reset()
+    create_user("operator_a", "OperatorAPass!2026", role="operator")
+    create_user("operator_b", "OperatorBPass!2026", role="operator")
+
+    # User A logs in
     client_a = app.test_client()
     res_a = client_a.post(
         "/api/login",
-        data=json.dumps({"username": "admin", "password": "marketing2026"}),
+        data=json.dumps({"username": "operator_a", "password": "OperatorAPass!2026"}),
         content_type="application/json",
     )
     assert res_a.status_code == 200
 
-    # Session B logs in on another client
+    # Distinct operator user on another client has its own independent user-scoped quota
     client_b = app.test_client()
     res_b = client_b.post(
         "/api/login",
-        data=json.dumps({"username": "admin", "password": "marketing2026"}),
+        data=json.dumps({"username": "operator_b", "password": "OperatorBPass!2026"}),
         content_type="application/json",
     )
     assert res_b.status_code == 200
@@ -651,7 +646,7 @@ def test_atomic_capacity_reservation_and_release():
 
 
 def test_typed_upstream_429_mapped_to_http_429(monkeypatch):
-    import urllib.error
+    import httpx
     client = app.test_client()
     client.post(
         "/api/login",
@@ -661,11 +656,8 @@ def test_typed_upstream_429_mapped_to_http_429(monkeypatch):
 
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-live-key")
 
-    def mock_429(req, timeout=30):
-        headers = {"Retry-After": "45"}
-        raise urllib.error.HTTPError(req.full_url, 429, "Rate limit exceeded", headers, None)
-
-    with patch("urllib.request.urlopen", side_effect=mock_429):
+    resp_429 = httpx.Response(429, headers={"Retry-After": "45"}, text="Rate limit exceeded")
+    with patch("app.services.llm_service.post_json", return_value=resp_429):
         res = client.post(
             "/api/run",
             data=json.dumps({"goal": "Test upstream rate limit"}),
@@ -678,7 +670,7 @@ def test_typed_upstream_429_mapped_to_http_429(monkeypatch):
 
 
 def test_typed_upstream_502_mapped_to_http_502(monkeypatch):
-    import urllib.error
+    import httpx
     client = app.test_client()
     client.post(
         "/api/login",
@@ -688,10 +680,7 @@ def test_typed_upstream_502_mapped_to_http_502(monkeypatch):
 
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-live-key")
 
-    def mock_500(req, timeout=30):
-        raise urllib.error.HTTPError(req.full_url, 500, "Internal Provider Error", {}, None)
-
-    with patch("urllib.request.urlopen", side_effect=mock_500):
+    with patch("app.services.llm_service.post_json", return_value=httpx.Response(500, text="Internal Provider Error")):
         res = client.post(
             "/api/run",
             data=json.dumps({"goal": "Test upstream provider error"}),
@@ -704,16 +693,21 @@ def test_typed_upstream_502_mapped_to_http_502(monkeypatch):
 
 
 def test_sqlite_backed_session_store_multi_process_persistence():
+    import hashlib
+
     session_store.reset()
 
     # Create session
     token = session_store.create_session("admin_user_persistent")
     assert token is not None
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
 
-    # Verify session is readable directly from SQLite (simulating another worker process)
+    # Verify raw token is NOT stored plaintext, while SHA-256 hash IS persisted in SQLite
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token,)).fetchone()
+        raw_row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token,)).fetchone()
+        assert raw_row is None
+        row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token_hash,)).fetchone()
         assert row is not None
         assert row["username"] == "admin_user_persistent"
         assert row["expires_at"] > time.time()
@@ -730,7 +724,7 @@ def test_sqlite_backed_session_store_multi_process_persistence():
     # Directly verify deleted in SQLite
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token,)).fetchone()
+        row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token_hash,)).fetchone()
         assert row is None
     finally:
         conn.close()
