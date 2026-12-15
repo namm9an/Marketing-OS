@@ -16,7 +16,6 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
-from app.core.config import settings
 from app.core.grounding import is_grounded_source
 from app.db.database import get_connection
 from app.services.llm_service import LLMService
@@ -24,6 +23,19 @@ from app.services.llm_service import LLMService
 
 class CodeGrader:
     """Code-Based Outcome Checkers for deterministic state and invariant verification."""
+
+    _ALLOWED_TABLES = frozenset({
+        "decisions",
+        "decision_reviews",
+        "memories",
+        "threads",
+        "turns",
+        "edges",
+        "knowledge_units",
+        "tenants",
+        "users",
+        "jobs",
+    })
 
     @staticmethod
     def _resolve_connection(db: Optional[Union[sqlite3.Connection, str, Path]] = None) -> Tuple[sqlite3.Connection, bool]:
@@ -50,6 +62,8 @@ class CodeGrader:
 
         Returns (True, "OK") or (False, error_reason).
         """
+        if table not in cls._ALLOWED_TABLES:
+            return False, f"Disallowed table name: {table!r}"
         conn, should_close = cls._resolve_connection(db)
         try:
             # Query all rows or recent rows from the table

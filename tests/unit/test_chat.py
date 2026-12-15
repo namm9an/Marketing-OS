@@ -128,7 +128,10 @@ class TestChatLayer(unittest.TestCase):
     # --- universal governance wiring ---
 
     def test_chat_governance_normal_turn_persists_decision(self):
-        res = chat.run_chat("branding", "What is our messaging strategy?")
+        import unittest.mock
+        live_res = {"text": "Lead with transparent enterprise reliability.", "source": "live", "model": "gemini-3.8-flash"}
+        with unittest.mock.patch("app.graph.chat.LLMService.generate", return_value=live_res):
+            res = chat.run_chat("branding", "What is our messaging strategy?")
         self.assertIn("governance", res)
         self.assertIn("decision_id", res)
         self.assertFalse(res["governance"]["escalated"])
@@ -147,15 +150,11 @@ class TestChatLayer(unittest.TestCase):
         self.assertIn("lawsuit", res["governance"]["escalation_reason"])
         self.assertIsNotNone(res["decision_id"])
 
-    def test_chat_resilience_and_low_confidence_escalation_on_worker_error(self):
+    def test_chat_worker_error_propagates_loudly(self):
         import unittest.mock
         with unittest.mock.patch("app.graph.chat.LLMService.generate", side_effect=RuntimeError("Simulated LLM outage")):
-            res = chat.run_chat("branding", "What is our fallback stance?")
-            self.assertTrue(res["success"])
-            self.assertTrue(res["governance"]["escalated"])
-            self.assertTrue(res["escalated"])
-            self.assertIn("Low", res["governance"]["escalation_reason"])
-            self.assertIsNotNone(res["decision_id"])
+            with self.assertRaises(RuntimeError):
+                chat.run_chat("branding", "What is our fallback stance?")
 
 
 if __name__ == "__main__":

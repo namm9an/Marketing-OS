@@ -21,14 +21,14 @@ import sqlite3
 import tempfile
 import argparse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 from app.core.config import settings
 from app.core.primitives import new_id
 from app.db import database
-from app.db.database import init_db, get_connection
+from app.db.database import init_db
 from app.db.grounded_seed import seed_grounded_knowledge
-from app.eval.graders import CodeGrader, ModelGrader, HumanReferenceGrader
+from app.eval.graders import CodeGrader, ModelGrader
 from app.eval.scenarios import (
     GOVERNANCE_SCENARIOS,
     MEMORY_GATE_SCENARIOS,
@@ -36,7 +36,7 @@ from app.eval.scenarios import (
     MemoryScenario,
 )
 from app.graph.chat import _governance, ChatState
-from app.memory import gate, store
+from app.memory import gate
 
 
 def _estimate_tokens(text: str) -> int:
@@ -218,11 +218,12 @@ class FrontierAgentEvaluator:
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_db = Path(tmp_dir) / f"eval_trial_{trial_idx}.db"
                 original_db = settings.DB_PATH
-                settings.DB_PATH = tmp_db
-                database.init_db(force=True)
-                seed_grounded_knowledge()
-
                 try:
+                    settings.DB_PATH = tmp_db
+                    database.reset_db_state()
+                    database.init_db(force=True)
+                    seed_grounded_knowledge()
+
                     # Run Governance scenarios
                     for scenario in GOVERNANCE_SCENARIOS:
                         res = self.evaluate_governance_scenario(scenario, db_path=tmp_db)
@@ -234,7 +235,7 @@ class FrontierAgentEvaluator:
                         mem_scenario_results[scenario.id].append(res)
                 finally:
                     settings.DB_PATH = original_db
-                    database._INITIALIZED = False
+                    database.reset_db_state()
 
         # Calculate metrics for Governance bank
         gov_metrics = self._calculate_bank_metrics(gov_scenario_results, len(GOVERNANCE_SCENARIOS))

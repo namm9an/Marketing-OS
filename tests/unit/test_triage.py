@@ -141,7 +141,23 @@ class TestTriageBridge(unittest.TestCase):
     # --- universal governance wiring ---
 
     def test_triage_governance_normal_persists_decision(self):
-        res = triage.run_triage(["branding", "pr"], "Formulate product positioning strategy")
+        import json as _json
+        import unittest.mock
+
+        def fake_gen(*args, **kwargs):
+            if kwargs.get("response_schema") is not None:
+                text = _json.dumps({
+                    "answer": "Branding and PR align on enterprise reliability.",
+                    "agreements": ["Focus on reliability"],
+                    "tensions": [],
+                    "recommended_action": "Publish positioning memo",
+                })
+            else:
+                text = "Lead with verifiable uptime and customer proof."
+            return {"text": text, "source": "live", "model": "gemini-3.8-flash"}
+
+        with unittest.mock.patch("app.graph.triage.LLMService.generate", side_effect=fake_gen):
+            res = triage.run_triage(["branding", "pr"], "Formulate product positioning strategy")
         self.assertIn("governance", res)
         self.assertIn("decision_id", res)
         self.assertFalse(res["governance"]["escalated"])
@@ -160,15 +176,11 @@ class TestTriageBridge(unittest.TestCase):
         self.assertIn("price war", res["governance"]["escalation_reason"])
         self.assertIsNotNone(res["decision_id"])
 
-    def test_triage_resilience_and_low_confidence_escalation_on_worker_error(self):
+    def test_triage_worker_error_propagates_loudly(self):
         import unittest.mock
         with unittest.mock.patch("app.graph.triage.LLMService.generate", side_effect=RuntimeError("Simulated LLM network drop")):
-            res = triage.run_triage(["branding", "pr"], "Joint contingency strategy")
-            self.assertTrue(res["success"])
-            self.assertTrue(res["governance"]["escalated"])
-            self.assertTrue(res["escalated"])
-            self.assertIn("Low", res["governance"]["escalation_reason"])
-            self.assertIsNotNone(res["decision_id"])
+            with self.assertRaises(RuntimeError):
+                triage.run_triage(["branding", "pr"], "Joint contingency strategy")
 
 
 if __name__ == "__main__":

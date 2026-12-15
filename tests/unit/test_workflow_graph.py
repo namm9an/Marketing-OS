@@ -37,9 +37,9 @@ class TestWorkflowGraph(unittest.TestCase):
         self.assertTrue(out["decision"]["reasoning_source"].startswith("langgraph:pr:"))
         self.assertIn("selected_option", out["decision"])
 
-    def test_unknown_agent_falls_back_to_branding(self):
-        out = swarm_engine.run("Generic goal", agent_type="does_not_exist")
-        self.assertTrue(out["decision"]["reasoning_source"].startswith("langgraph:branding:"))
+    def test_unknown_agent_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            swarm_engine.run("Generic goal", agent_type="does_not_exist")
 
     def test_routes_to_all_registered_specialists(self):
         for agent in AGENT_REGISTRY:
@@ -47,14 +47,11 @@ class TestWorkflowGraph(unittest.TestCase):
             self.assertTrue(out["success"])
             self.assertTrue(out["decision"]["reasoning_source"].startswith(f"langgraph:{agent}:"))
 
-    def test_worker_exception_fallback(self):
+    def test_worker_exception_propagates_loudly(self):
         import unittest.mock
         with unittest.mock.patch("app.graph.workflow.run_agent", side_effect=RuntimeError("Simulated LLM network failure")):
-            out = swarm_engine.run("Test failure handling", agent_type="branding")
-            self.assertTrue(out["success"])
-            self.assertEqual(out["decision"]["confidence"], "Low")
-            self.assertTrue(out["decision"]["escalated"])
-            self.assertIn("Fallback", out["decision"]["selected_option"])
+            with self.assertRaises(RuntimeError):
+                swarm_engine.run("Test failure handling", agent_type="branding")
 
     def test_high_risk_goal_escalates_governance(self):
         out = swarm_engine.run("Should we start a price war against Nebius?", agent_type="branding")

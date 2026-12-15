@@ -6,8 +6,9 @@ import re
 import sqlite3
 import json
 import logging
+import threading
 from typing import List, Dict, Any, Optional
-from app.core.grounding import is_grounded_source
+from app.core.grounding import is_grounded_source, is_valid_corpus_content
 from app.core.config import settings
 
 log = logging.getLogger(__name__)
@@ -64,8 +65,6 @@ _TAXONOMY_EXPANSIONS = {
     "rivals": ["positioning", "official"],
     "rival": ["positioning", "official"],
     "markets": ["positioning", "official"],
-    "our": [settings.TARGET_ORGANIZATION.lower()],
-    "own": [settings.TARGET_ORGANIZATION.lower()],
 }
 
 
@@ -78,18 +77,30 @@ def _format_fts5_token(term: str) -> str:
     return f'"{escaped}"'
 
 
-def _expand_query_terms(query: str, expand_taxonomy: bool = True) -> str:
+def _expand_query_terms(
+    query: str,
+    expand_taxonomy: bool = True,
+    target_org: Optional[str] = None,
+) -> str:
     """Expand user query into a quote-safe disjunctive FTS5 MATCH expression."""
     raw_words = re.findall(r"[A-Za-z0-9_]+", (query or "").lower())
     terms: List[str] = []
     seen = set()
+    dyn_org: Optional[str] = None
     for w in raw_words:
-        if expand_taxonomy and w in _TAXONOMY_EXPANSIONS:
-            for exp in _TAXONOMY_EXPANSIONS[w]:
-                clean = exp.strip(" \"'")
-                if clean and clean not in seen:
-                    seen.add(clean)
-                    terms.append(clean)
+        if expand_taxonomy:
+            expansions = _TAXONOMY_EXPANSIONS.get(w)
+            if expansions is None and w in ("our", "own"):
+                if dyn_org is None:
+                    from app.core.auth import get_current_target_org
+                    dyn_org = (target_org or get_current_target_org() or settings.TARGET_ORGANIZATION).strip().lower()
+                expansions = [dyn_org] if dyn_org else []
+            if expansions:
+                for exp in expansions:
+                    clean = exp.strip(" \"'")
+                    if clean and clean not in seen:
+                        seen.add(clean)
+                        terms.append(clean)
         if w not in _STOPWORDS and len(w) >= 2 and w not in seen:
             seen.add(w)
             terms.append(w)
@@ -102,8 +113,31 @@ def _expand_query_terms(query: str, expand_taxonomy: bool = True) -> str:
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 
+CREATE TABLE IF NOT EXISTS tenants (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    industry TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    username TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'cmo_reviewer', 'admin')),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_username ON users(tenant_id, lower(username));
+
 CREATE TABLE IF NOT EXISTS decisions (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    created_by TEXT,
+    created_by_user_id TEXT,
     goal_statement TEXT NOT NULL,
     selected_option TEXT NOT NULL,
     confidence TEXT NOT NULL,
@@ -111,6 +145,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     reasoning_source TEXT NOT NULL,
     rationale TEXT NOT NULL,
     risks TEXT NOT NULL,
+    escalation_reason TEXT,
     latency_ms REAL DEFAULT 0.0,
     total_wall_ms REAL DEFAULT 0.0,
     retrieval_ms REAL DEFAULT 0.0,
@@ -131,9 +166,11 @@ CREATE INDEX IF NOT EXISTS idx_decisions_created ON decisions(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS decision_reviews (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     decision_id TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('approved', 'rejected')),
     reviewed_by TEXT NOT NULL,
+    reviewer_user_id TEXT,
     reason TEXT NOT NULL,
     reviewed_at TEXT NOT NULL
 );
@@ -142,10 +179,54 @@ CREATE INDEX IF NOT EXISTS idx_reviews_decision ON decision_reviews(decision_id)
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     username TEXT NOT NULL,
+    user_id TEXT,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('viewer', 'operator', 'cmo_reviewer', 'admin')),
+    csrf_token TEXT,
     created_at REAL NOT NULL,
     expires_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS endpoint_burst_hits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bucket TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    hit_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_endpoint_burst_lookup ON endpoint_burst_hits(bucket, ip, hit_at);
+
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    tenant_id TEXT NOT NULL,
+    user_scope TEXT NOT NULL,
+    route_key TEXT NOT NULL,
+    idem_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('in_progress', 'completed')),
+    status_code INTEGER,
+    response_json TEXT,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    PRIMARY KEY (tenant_id, user_scope, route_key, idem_key)
+);
+CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT,
+    username TEXT,
+    job_type TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+    progress_stage TEXT NOT NULL DEFAULT 'queued',
+    result_json TEXT,
+    error_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at TEXT,
+    finished_at TEXT,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_tenant_created ON jobs(tenant_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS quota_visitor_actions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -183,12 +264,6 @@ CREATE TABLE IF NOT EXISTS quota_reservations (
 );
 CREATE INDEX IF NOT EXISTS idx_quota_res_day ON quota_reservations(quota_day, expires_at);
 
-CREATE TABLE IF NOT EXISTS quota_host_requests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_quota_host_created ON quota_host_requests(created_at);
-
 CREATE TABLE IF NOT EXISTS login_failures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ip TEXT NOT NULL,
@@ -198,6 +273,7 @@ CREATE INDEX IF NOT EXISTS idx_login_failures_ip ON login_failures(ip, attempted
 
 CREATE TABLE IF NOT EXISTS knowledge_units (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'global',
     organization TEXT NOT NULL DEFAULT 'Your organization',
     knowledge_class TEXT NOT NULL,
     confidence TEXT NOT NULL,
@@ -238,6 +314,8 @@ END;
 -- 'corpus:global'. Every read is scoped by it; see app/memory/store.py.
 CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT,
     namespace TEXT NOT NULL,
     tier TEXT NOT NULL DEFAULT 'episodic',      -- episodic | semantic
     content TEXT NOT NULL,
@@ -252,6 +330,8 @@ CREATE INDEX IF NOT EXISTS idx_memories_ns ON memories(namespace);
 
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    user_id TEXT,
     namespace TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -260,6 +340,7 @@ CREATE INDEX IF NOT EXISTS idx_threads_ns ON threads(namespace);
 
 CREATE TABLE IF NOT EXISTS turns (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     thread_id TEXT NOT NULL,
     role TEXT NOT NULL,                         -- user | agent
     content TEXT NOT NULL,
@@ -273,6 +354,7 @@ CREATE INDEX IF NOT EXISTS idx_turns_thread ON turns(thread_id);
 -- and traversal filters on it at every hop. See app/memory/graph.py.
 CREATE TABLE IF NOT EXISTS edges (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'global',
     src TEXT NOT NULL,
     rel TEXT NOT NULL,
     dst TEXT NOT NULL,
@@ -280,28 +362,44 @@ CREATE TABLE IF NOT EXISTS edges (
     provenance TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
--- Extraction is deterministic and re-runnable, so re-deriving the corpus graph must be a
--- no-op rather than a duplicate.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_unique ON edges(src, rel, dst, namespace);
 CREATE INDEX IF NOT EXISTS idx_edges_ns ON edges(namespace);
 """
 
 def get_connection(timeout: float = 10.0, isolation_level: Optional[str] = ""):
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=timeout, isolation_level=isolation_level)
-    conn.row_factory = sqlite3.Row
-    conn.create_function("is_grounded_source", 2, is_grounded_source, deterministic=True)
-    conn.execute("PRAGMA journal_mode = WAL;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
-    conn.execute("PRAGMA synchronous = NORMAL;")
-    return conn
+    settings.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    busy_ms = max(100, min(int(float(timeout) * 1000), 60000))
+    conn = sqlite3.connect(str(settings.DB_PATH), timeout=max(0.1, float(timeout)), isolation_level=isolation_level)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.create_function("is_grounded_source", 2, is_grounded_source, deterministic=True)
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute(f"PRAGMA busy_timeout = {busy_ms};")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
+
+def safe_rollback(conn: sqlite3.Connection) -> None:
+    """Roll back only when a transaction is active so BEGIN IMMEDIATE lock errors are not masked."""
+    if conn.in_transaction:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            log.warning("Rollback failed during SQLite recovery", exc_info=True)
+
+_INIT_LOCK = threading.RLock()
 _INITIALIZED = False
+_INITIALIZED_PATH: Optional[str] = None
 
 
 def reset_db_state():
     """Clear the _INITIALIZED singleton flag for test fixture hermeticity."""
-    global _INITIALIZED
-    _INITIALIZED = False
+    global _INITIALIZED, _INITIALIZED_PATH
+    with _INIT_LOCK:
+        _INITIALIZED = False
+        _INITIALIZED_PATH = None
 
 
 import functools
@@ -340,59 +438,146 @@ def retry_on_locked(max_retries: int = 5, base_delay: float = 0.05, backoff_fact
 
 @retry_on_locked()
 def init_db(force: bool = False):
-    global _INITIALIZED
-    if _INITIALIZED and not force:
-        return
-    conn = get_connection()
-    try:
-        with conn:
-            conn.executescript(SCHEMA)
-            # Serialize inspection and ALTERs across workers, preserving all-or-nothing upgrades.
-            conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute("PRAGMA table_info(decisions)")
-            existing_cols = {row["name"] for row in cursor.fetchall()}
-            telemetry_cols = {
-                "total_tokens": "INTEGER",
-                "finish_reason": "TEXT",
-                "served_model_verified": "INTEGER DEFAULT 0",
-                "workflow_type": "TEXT NOT NULL DEFAULT 'legacy'",
-                "result_json": "TEXT",
-                "review_status": "TEXT NOT NULL DEFAULT 'unreviewed'",
-                "reviewed_by": "TEXT",
-                "reviewed_at": "TEXT",
-                "latency_ms": "REAL DEFAULT 0.0",
-                "total_wall_ms": "REAL DEFAULT 0.0",
-                "retrieval_ms": "REAL DEFAULT 0.0",
-                "attempts": "INTEGER DEFAULT 1",
-                "prompt_tokens": "INTEGER DEFAULT 0",
-                "completion_tokens": "INTEGER DEFAULT 0",
-                "thoughts_tokens": "INTEGER DEFAULT 0",
-                "facts_retrieved": "INTEGER DEFAULT 0",
-                "source": "TEXT DEFAULT 'mock'",
-                "model": "TEXT DEFAULT 'mock-fallback'",
-                "requested_model": "TEXT DEFAULT 'gemini-3.8-flash'",
-                "fallback_used": "INTEGER DEFAULT 0",
-                "evidence_ids": "TEXT DEFAULT '[]'",
-                "invalid_evidence_ids_count": "INTEGER DEFAULT 0",
-            }
-            for col, col_type in telemetry_cols.items():
-                if col not in existing_cols:
-                    conn.execute(f"ALTER TABLE decisions ADD COLUMN {col} {col_type}")
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO knowledge_units_fts(id, organization, knowledge_class, content)
-                SELECT id, organization, knowledge_class, content FROM knowledge_units
-                WHERE id NOT IN (SELECT id FROM knowledge_units_fts)
-                """
-            )
-        _INITIALIZED = True
-        log.info(f"[SQLite DB] Initialized at {settings.DB_PATH}")
-    finally:
-        conn.close()
+    global _INITIALIZED, _INITIALIZED_PATH
+    target_path = str(settings.DB_PATH.resolve())
+    with _INIT_LOCK:
+        if _INITIALIZED and _INITIALIZED_PATH == target_path and not force:
+            return
+        conn = get_connection()
+        try:
+            with conn:
+                conn.executescript(SCHEMA)
+                # Serialize inspection and ALTERs across workers, preserving all-or-nothing upgrades.
+                conn.execute("BEGIN IMMEDIATE")
+                cursor = conn.execute("PRAGMA table_info(decisions)")
+                existing_cols = {row["name"] for row in cursor.fetchall()}
+                telemetry_cols = {
+                    "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
+                    "created_by": "TEXT",
+                    "created_by_user_id": "TEXT",
+                    "escalation_reason": "TEXT",
+                    "total_tokens": "INTEGER",
+                    "finish_reason": "TEXT",
+                    "served_model_verified": "INTEGER DEFAULT 0",
+                    "workflow_type": "TEXT NOT NULL DEFAULT 'legacy'",
+                    "result_json": "TEXT",
+                    "review_status": "TEXT NOT NULL DEFAULT 'unreviewed'",
+                    "reviewed_by": "TEXT",
+                    "reviewed_at": "TEXT",
+                    "latency_ms": "REAL DEFAULT 0.0",
+                    "total_wall_ms": "REAL DEFAULT 0.0",
+                    "retrieval_ms": "REAL DEFAULT 0.0",
+                    "attempts": "INTEGER DEFAULT 1",
+                    "prompt_tokens": "INTEGER DEFAULT 0",
+                    "completion_tokens": "INTEGER DEFAULT 0",
+                    "thoughts_tokens": "INTEGER DEFAULT 0",
+                    "facts_retrieved": "INTEGER DEFAULT 0",
+                    "source": "TEXT DEFAULT 'mock'",
+                    "model": "TEXT DEFAULT 'mock-fallback'",
+                    "requested_model": "TEXT DEFAULT 'gemini-3.8-flash'",
+                    "fallback_used": "INTEGER DEFAULT 0",
+                    "evidence_ids": "TEXT DEFAULT '[]'",
+                    "invalid_evidence_ids_count": "INTEGER DEFAULT 0",
+                }
+                for col, col_type in telemetry_cols.items():
+                    if col not in existing_cols:
+                        conn.execute(f"ALTER TABLE decisions ADD COLUMN {col} {col_type}")
+
+                table_upgrades = {
+                    "decision_reviews": {
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
+                        "reviewer_user_id": "TEXT",
+                    },
+                    "sessions": {
+                        "user_id": "TEXT",
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
+                        "role": "TEXT NOT NULL DEFAULT 'viewer'",
+                        "csrf_token": "TEXT",
+                    },
+                    "knowledge_units": {
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'global'",
+                    },
+                    "memories": {
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
+                        "user_id": "TEXT",
+                    },
+                    "threads": {
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
+                        "user_id": "TEXT",
+                    },
+                    "turns": {
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
+                    },
+                    "edges": {
+                        "tenant_id": "TEXT NOT NULL DEFAULT 'global'",
+                    },
+                }
+                for tbl, cols in table_upgrades.items():
+                    tbl_existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                    for col, col_type in cols.items():
+                        if col not in tbl_existing:
+                            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_type}")
+
+                # Replace legacy global edge uniqueness index with tenant-scoped uniqueness.
+                conn.execute("DROP INDEX IF EXISTS idx_edges_unique")
+                # Backfill any legacy non-corpus edges and non-grounded agent rows to 'default' tenant.
+                conn.execute(
+                    "UPDATE edges SET tenant_id = 'default' "
+                    "WHERE tenant_id = 'global' AND namespace != 'corpus:global'"
+                )
+                conn.execute(
+                    "UPDATE knowledge_units SET tenant_id = 'default' "
+                    "WHERE tenant_id = 'global' AND NOT is_grounded_source(enriched_by, source_url)"
+                )
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_tenant_unique "
+                    "ON edges(tenant_id, src, rel, dst, namespace)"
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_tenant_created ON decisions(tenant_id, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_tenant_decision ON decision_reviews(tenant_id, decision_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_tenant_user ON sessions(tenant_id, user_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_ku_tenant ON knowledge_units(tenant_id, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_tenant_ns ON memories(tenant_id, namespace, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_threads_tenant_ns ON threads(tenant_id, namespace, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_tenant_thread ON turns(tenant_id, thread_id)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_tenant_ns ON edges(tenant_id, namespace)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_tenant_ns_dst ON edges(tenant_id, namespace, dst)")
+
+                conn.execute(
+                    "INSERT OR IGNORE INTO tenants (id, slug, name, industry, is_active) "
+                    "VALUES ('default', 'default', ?, ?, 1)",
+                    (settings.TARGET_ORGANIZATION, settings.TARGET_INDUSTRY),
+                )
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO knowledge_units_fts(id, organization, knowledge_class, content)
+                    SELECT id, organization, knowledge_class, content FROM knowledge_units
+                    WHERE id NOT IN (SELECT id FROM knowledge_units_fts)
+                    """
+                )
+            _INITIALIZED = True
+            _INITIALIZED_PATH = target_path
+            log.info(f"[SQLite DB] Initialized at {settings.DB_PATH}")
+        finally:
+            conn.close()
 
 
-@retry_on_locked()
-def save_decision(
+def _redact_value(value):
+    """Recursively redact credentials before JSON encoding."""
+    from app.services.llm_service import redact_credentials
+
+    if isinstance(value, str):
+        return redact_credentials(value)
+    if isinstance(value, dict):
+        return {key: _redact_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(item) for item in value]
+    return value
+
+
+def save_decision_conn(
+    conn: sqlite3.Connection,
+    *,
     decision_id: str,
     goal_statement: str,
     selected_option: str,
@@ -401,6 +586,9 @@ def save_decision(
     reasoning_source: str,
     rationale: str,
     risks: str,
+    escalation_reason: Optional[str] = None,
+    workflow_type: str = "legacy",
+    result: Optional[Dict[str, Any]] = None,
     latency_ms: float = 0.0,
     total_wall_ms: float = 0.0,
     retrieval_ms: float = 0.0,
@@ -418,66 +606,200 @@ def save_decision(
     total_tokens: Optional[int] = None,
     finish_reason: Optional[str] = None,
     served_model_verified: bool = False,
-):
+    tenant_id: Optional[str] = None,
+    created_by: Optional[str] = None,
+    created_by_user_id: Optional[str] = None,
+) -> None:
+    """Insert a decision (optionally with workflow_type + result_json) inside caller's transaction."""
+    from app.core.auth import get_current_actor, get_current_tenant_id
     from app.services.llm_service import redact_credentials
 
-    init_db()
-    conn = get_connection()
+    eff_tenant = tenant_id or get_current_tenant_id()
+    ctx_user, ctx_uid = get_current_actor()
+    eff_created_by = created_by if created_by is not None else ctx_user
+    eff_created_uid = created_by_user_id if created_by_user_id is not None else ctx_uid
     evidence_ids_str = json.dumps(evidence_ids or [])
+    result_json_str = json.dumps(_redact_value(result)) if result is not None else None
+    safe_reason = redact_credentials(escalation_reason) if escalation_reason else None
+
+    conn.execute(
+        """
+        INSERT INTO decisions
+        (id, tenant_id, created_by, created_by_user_id, goal_statement, selected_option, confidence, escalated,
+         reasoning_source, rationale, risks, escalation_reason, workflow_type, result_json,
+         latency_ms, total_wall_ms, retrieval_ms, attempts, prompt_tokens,
+         completion_tokens, thoughts_tokens, facts_retrieved, source, model, requested_model, fallback_used,
+         evidence_ids, invalid_evidence_ids_count, review_status, total_tokens, finish_reason,
+         served_model_verified)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            decision_id,
+            eff_tenant,
+            eff_created_by,
+            eff_created_uid,
+            redact_credentials(goal_statement),
+            redact_credentials(selected_option),
+            confidence,
+            1 if escalated else 0,
+            reasoning_source,
+            redact_credentials(rationale),
+            redact_credentials(risks),
+            safe_reason,
+            workflow_type or "legacy",
+            result_json_str,
+            float(latency_ms) if latency_ms is not None else None,
+            float(total_wall_ms) if total_wall_ms is not None else None,
+            float(retrieval_ms or 0.0),
+            int(attempts) if attempts is not None else None,
+            int(prompt_tokens) if prompt_tokens is not None else None,
+            int(completion_tokens) if completion_tokens is not None else None,
+            int(thoughts_tokens) if thoughts_tokens is not None else None,
+            int(facts_retrieved or 0),
+            str(source or "mock"),
+            str(model or "mock-fallback"),
+            str(requested_model or "gemini-3.8-flash"),
+            1 if fallback_used else 0,
+            evidence_ids_str,
+            int(invalid_evidence_ids_count or 0),
+            "pending" if escalated else "unreviewed",
+            total_tokens,
+            finish_reason,
+            int(served_model_verified),
+        ),
+    )
+
+
+@retry_on_locked()
+def save_decision(
+    decision_id: str,
+    goal_statement: str,
+    selected_option: str,
+    confidence: str,
+    escalated: bool,
+    reasoning_source: str,
+    rationale: str,
+    risks: str,
+    escalation_reason: Optional[str] = None,
+    workflow_type: str = "legacy",
+    result: Optional[Dict[str, Any]] = None,
+    latency_ms: float = 0.0,
+    total_wall_ms: float = 0.0,
+    retrieval_ms: float = 0.0,
+    attempts: int = 1,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    thoughts_tokens: int = 0,
+    facts_retrieved: int = 0,
+    source: str = "mock",
+    model: str = "mock-fallback",
+    requested_model: str = "gemini-3.8-flash",
+    fallback_used: bool = False,
+    evidence_ids: Optional[List[str]] = None,
+    invalid_evidence_ids_count: int = 0,
+    total_tokens: Optional[int] = None,
+    finish_reason: Optional[str] = None,
+    served_model_verified: bool = False,
+    tenant_id: Optional[str] = None,
+    created_by: Optional[str] = None,
+    created_by_user_id: Optional[str] = None,
+):
+    init_db()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            conn.execute(
-                """
-                INSERT INTO decisions
-                (id, goal_statement, selected_option, confidence, escalated, reasoning_source, rationale, risks,
-                 latency_ms, total_wall_ms, retrieval_ms, attempts, prompt_tokens, completion_tokens, thoughts_tokens,
-                 facts_retrieved, source, model, requested_model, fallback_used, evidence_ids, invalid_evidence_ids_count,
-                 review_status, total_tokens, finish_reason, served_model_verified)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    decision_id,
-                    redact_credentials(goal_statement),
-                    redact_credentials(selected_option),
-                    confidence,
-                    1 if escalated else 0,
-                    reasoning_source,
-                    redact_credentials(rationale),
-                    redact_credentials(risks),
-                    float(latency_ms) if latency_ms is not None else None,
-                    float(total_wall_ms) if total_wall_ms is not None else None,
-                    float(retrieval_ms or 0.0),
-                    int(attempts) if attempts is not None else None,
-                    int(prompt_tokens) if prompt_tokens is not None else None,
-                    int(completion_tokens) if completion_tokens is not None else None,
-                    int(thoughts_tokens) if thoughts_tokens is not None else None,
-                    int(facts_retrieved or 0),
-                    str(source or "mock"),
-                    str(model or "mock-fallback"),
-                    str(requested_model or "gemini-3.8-flash"),
-                    1 if fallback_used else 0,
-                    evidence_ids_str,
-                    int(invalid_evidence_ids_count or 0),
-                    "pending" if escalated else "unreviewed",
-                    total_tokens,
-                    finish_reason,
-                    int(served_model_verified),
-                )
-            )
+        conn.execute("BEGIN IMMEDIATE")
+        save_decision_conn(
+            conn,
+            decision_id=decision_id,
+            goal_statement=goal_statement,
+            selected_option=selected_option,
+            confidence=confidence,
+            escalated=escalated,
+            reasoning_source=reasoning_source,
+            rationale=rationale,
+            risks=risks,
+            escalation_reason=escalation_reason,
+            workflow_type=workflow_type,
+            result=result,
+            latency_ms=latency_ms,
+            total_wall_ms=total_wall_ms,
+            retrieval_ms=retrieval_ms,
+            attempts=attempts,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            thoughts_tokens=thoughts_tokens,
+            facts_retrieved=facts_retrieved,
+            source=source,
+            model=model,
+            requested_model=requested_model,
+            fallback_used=fallback_used,
+            evidence_ids=evidence_ids,
+            invalid_evidence_ids_count=invalid_evidence_ids_count,
+            total_tokens=total_tokens,
+            finish_reason=finish_reason,
+            served_model_verified=served_model_verified,
+            tenant_id=tenant_id,
+            created_by=created_by,
+            created_by_user_id=created_by_user_id,
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
 
-def get_all_decisions(limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+_DECISION_SUMMARY_COLUMNS = (
+    "id, tenant_id, created_by, created_by_user_id, goal_statement, selected_option, "
+    "confidence, escalated, reasoning_source, rationale, risks, escalation_reason, "
+    "latency_ms, total_wall_ms, "
+    "retrieval_ms, attempts, prompt_tokens, completion_tokens, thoughts_tokens, total_tokens, "
+    "finish_reason, served_model_verified, facts_retrieved, source, model, requested_model, "
+    "fallback_used, evidence_ids, invalid_evidence_ids_count, workflow_type, review_status, "
+    "reviewed_by, reviewed_at, created_at, "
+    "(result_json IS NOT NULL) AS has_result_json"
+)
+
+
+def count_decisions(tenant_id: Optional[str] = None) -> int:
+    from app.core.auth import get_current_tenant_id
+
+    eff_tenant = tenant_id or get_current_tenant_id()
+    init_db()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM decisions WHERE tenant_id = ?",
+            (eff_tenant,),
+        ).fetchone()
+        return int(row["c"]) if row else 0
+    finally:
+        conn.close()
+
+
+def get_all_decisions(
+    limit: Optional[int] = None,
+    offset: int = 0,
+    tenant_id: Optional[str] = None,
+    include_result: bool = True,
+) -> List[Dict[str, Any]]:
+    from app.core.auth import get_current_tenant_id
+
+    eff_tenant = tenant_id or get_current_tenant_id()
+    cols = "*" if include_result else _DECISION_SUMMARY_COLUMNS
     init_db()
     conn = get_connection()
     try:
         if limit is not None:
             cursor = conn.execute(
-                "SELECT * FROM decisions ORDER BY created_at DESC LIMIT ? OFFSET ?",
-                (limit, offset)
+                f"SELECT {cols} FROM decisions WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                (eff_tenant, limit, offset),
             )
         else:
-            cursor = conn.execute("SELECT * FROM decisions ORDER BY created_at DESC")
+            cursor = conn.execute(
+                f"SELECT {cols} FROM decisions WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC",
+                (eff_tenant,),
+            )
         return [_decode_decision(row) for row in cursor.fetchall()]
     finally:
         conn.close()
@@ -488,53 +810,73 @@ def _decode_decision(row) -> Dict[str, Any]:
     decision["fallback_used"] = bool(decision["fallback_used"])
     decision["served_model_verified"] = bool(decision["served_model_verified"])
     decision["evidence_ids"] = json.loads(decision["evidence_ids"] or "[]")
-    snapshot = decision.pop("result_json", None)
-    decision["result"] = json.loads(snapshot) if snapshot else None
-    decision["result_available"] = snapshot is not None
+    if "result_json" in decision:
+        snapshot = decision.pop("result_json", None)
+        decision["result"] = json.loads(snapshot) if snapshot else None
+        decision["result_available"] = snapshot is not None
+    else:
+        has_snapshot = bool(decision.pop("has_result_json", 0))
+        decision["result"] = None
+        decision["result_available"] = has_snapshot
     return decision
 
 
 @retry_on_locked()
-def save_workflow_result(decision_id: str, workflow_type: str, result: Dict[str, Any]) -> None:
-    """Persist the returned contract, rather than inventing a reconstruction from a title."""
-    from app.core.exceptions import PersistenceError
-    from app.services.llm_service import redact_credentials
-
-    def redact_value(value):
-        # Redact values before encoding; regexes on JSON can remove escaped quotes.
-        if isinstance(value, str):
-            return redact_credentials(value)
-        if isinstance(value, dict):
-            return {key: redact_value(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [redact_value(item) for item in value]
-        return value
-
-    conn = get_connection()
+def _save_workflow_result_db(decision_id: str, workflow_type: str, payload_json: str, eff_tenant: str) -> int:
+    init_db()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            cursor = conn.execute(
-                "UPDATE decisions SET workflow_type = ?, result_json = ? WHERE id = ? AND result_json IS NULL",
-                (workflow_type, json.dumps(redact_value(result)), decision_id),
-            )
-            if cursor.rowcount != 1:
-                raise PersistenceError("The workflow result could not be stored")
-    except sqlite3.Error as exc:
-        raise PersistenceError("The workflow result could not be stored") from exc
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            "UPDATE decisions SET workflow_type = ?, result_json = ? "
+            "WHERE id = ? AND tenant_id = ? AND result_json IS NULL",
+            (workflow_type, payload_json, decision_id, eff_tenant),
+        )
+        conn.execute("COMMIT")
+        return cursor.rowcount
+    except Exception:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
 
 
-def get_decision(decision_id: str) -> Optional[Dict[str, Any]]:
+def save_workflow_result(
+    decision_id: str,
+    workflow_type: str,
+    result: Dict[str, Any],
+    tenant_id: Optional[str] = None,
+) -> None:
+    """Persist the returned contract, rather than inventing a reconstruction from a title."""
+    from app.core.auth import get_current_tenant_id
+    from app.core.exceptions import PersistenceError
+
+    eff_tenant = tenant_id or get_current_tenant_id()
+    try:
+        updated = _save_workflow_result_db(decision_id, workflow_type, json.dumps(_redact_value(result)), eff_tenant)
+        if updated != 1:
+            raise PersistenceError("The workflow result could not be stored")
+    except sqlite3.Error as exc:
+        raise PersistenceError("The workflow result could not be stored") from exc
+
+
+def get_decision(decision_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    from app.core.auth import get_current_tenant_id
+
+    eff_tenant = tenant_id or get_current_tenant_id()
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM decisions WHERE id = ?", (decision_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM decisions WHERE id = ? AND tenant_id = ?",
+            (decision_id, eff_tenant),
+        ).fetchone()
         if row is None:
             return None
         decision = _decode_decision(row)
         decision["reviews"] = [dict(r) for r in conn.execute(
-            "SELECT * FROM decision_reviews WHERE decision_id = ? ORDER BY rowid", (decision_id,),
+            "SELECT * FROM decision_reviews WHERE decision_id = ? AND tenant_id = ? ORDER BY rowid",
+            (decision_id, eff_tenant),
         )]
         return decision
     finally:
@@ -542,32 +884,90 @@ def get_decision(decision_id: str) -> Optional[Dict[str, Any]]:
 
 
 @retry_on_locked()
-def review_decision(decision_id: str, status: str, reviewed_by: str, reason: str = "") -> bool:
-    """Append an operator review; preserve the generated decision and original risk flag."""
+def _review_decision_db(
+    decision_id: str,
+    status: str,
+    reviewed_by: str,
+    reason: str,
+    reviewer_user_id: Optional[str],
+    eff_tenant: str,
+) -> bool:
+    from app.core.exceptions import MakerCheckerError
     from app.core.primitives import new_id, now_iso
     from app.services.llm_service import redact_credentials
 
-    if status not in ("approved", "rejected"):
-        raise ValueError("review status must be approved or rejected")
     init_db()
-    conn = get_connection()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if conn.execute("SELECT id FROM decisions WHERE id = ?", (decision_id,)).fetchone() is None:
-                return False
-            reviewed_at = now_iso()
-            conn.execute(
-                "INSERT INTO decision_reviews VALUES (?, ?, ?, ?, ?, ?)",
-                (new_id(), decision_id, status, reviewed_by, redact_credentials(reason), reviewed_at),
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT id, created_by, created_by_user_id FROM decisions WHERE id = ? AND tenant_id = ?",
+            (decision_id, eff_tenant),
+        ).fetchone()
+        if row is None:
+            conn.execute("COMMIT")
+            return False
+        same_uid = bool(
+            reviewer_user_id
+            and row["created_by_user_id"]
+            and reviewer_user_id == row["created_by_user_id"]
+        )
+        same_username = bool(
+            reviewed_by
+            and row["created_by"]
+            and reviewed_by.strip().lower() == row["created_by"].strip().lower()
+        )
+        if same_uid or same_username:
+            conn.execute("COMMIT")
+            raise MakerCheckerError(
+                "Maker-checker violation: operators cannot self-review their own decisions."
             )
-            conn.execute(
-                "UPDATE decisions SET review_status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?",
-                (status, reviewed_by, reviewed_at, decision_id),
-            )
+        reviewed_at = now_iso()
+        conn.execute(
+            """
+            INSERT INTO decision_reviews
+                (id, tenant_id, decision_id, status, reviewed_by, reviewer_user_id, reason, reviewed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (new_id(), eff_tenant, decision_id, status, reviewed_by, reviewer_user_id, redact_credentials(reason), reviewed_at),
+        )
+        conn.execute(
+            "UPDATE decisions SET review_status = ?, reviewed_by = ?, reviewed_at = ? "
+            "WHERE id = ? AND tenant_id = ?",
+            (status, reviewed_by, reviewed_at, decision_id, eff_tenant),
+        )
+        conn.execute("COMMIT")
         return True
+    except MakerCheckerError:
+        raise
+    except Exception:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
+
+
+def review_decision(
+    decision_id: str,
+    status: str,
+    reviewed_by: str,
+    reason: str = "",
+    *,
+    reviewer_user_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> bool:
+    """Append an operator review; enforce maker-checker separation and tenant isolation."""
+    from app.core.auth import get_current_tenant_id
+    from app.core.exceptions import PersistenceError
+
+    if status not in ("approved", "rejected"):
+        raise ValueError("review status must be approved or rejected")
+    eff_tenant = tenant_id or get_current_tenant_id()
+    try:
+        return _review_decision_db(decision_id, status, reviewed_by, reason, reviewer_user_id, eff_tenant)
+    except sqlite3.Error as exc:
+        log.exception("Decision review persistence failed")
+        raise PersistenceError("Could not persist decision review") from exc
 
 @retry_on_locked()
 def save_knowledge_unit(
@@ -577,32 +977,62 @@ def save_knowledge_unit(
     content: str,
     organization: Optional[str] = None,
     source_url: Optional[str] = None,
-    enriched_by: str = "system"
+    enriched_by: str = "system",
+    tenant_id: Optional[str] = None,
 ):
+    from app.core.auth import GLOBAL_TENANT_ID, get_current_target_org, get_current_tenant_id
     from app.services.llm_service import redact_credentials
 
+    if not content or not isinstance(content, str) or not content.strip():
+        raise ValueError("knowledge_unit content must be non-empty")
+    if enriched_by == "grounded_crawler":
+        if not is_grounded_source(enriched_by, source_url):
+            raise ValueError("grounded_crawler knowledge units require a valid http(s) source_url")
+        if not is_valid_corpus_content(content, min_len=10):
+            raise ValueError("grounded_crawler knowledge unit content failed corpus quality validation")
+
     if organization is None:
-        organization = settings.TARGET_ORGANIZATION
+        organization = get_current_target_org()
+    if tenant_id is None:
+        eff_tenant = (
+            GLOBAL_TENANT_ID
+            if (enriched_by in ("system", "grounded_seed", "crawler", "grounded_crawler") or is_grounded_source(enriched_by, source_url))
+            else get_current_tenant_id()
+        )
+    else:
+        eff_tenant = tenant_id
     init_db()
-    conn = get_connection()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO knowledge_units
-                (id, organization, knowledge_class, confidence, content, source_url, enriched_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    id_str,
-                    organization,
-                    k_class,
-                    confidence,
-                    redact_credentials(content),
-                    source_url,
-                    enriched_by,
-                )
-            )
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT tenant_id FROM knowledge_units WHERE id = ?",
+            (id_str,),
+        ).fetchone()
+        if existing is not None and existing["tenant_id"] != eff_tenant:
+            safe_rollback(conn)
+            raise ValueError(f"knowledge_unit id {id_str!r} belongs to another tenant")
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO knowledge_units
+            (id, tenant_id, organization, knowledge_class, confidence, content, source_url, enriched_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                id_str,
+                eff_tenant,
+                organization,
+                k_class,
+                confidence,
+                redact_credentials(content),
+                source_url,
+                enriched_by,
+            ),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
 
@@ -611,21 +1041,30 @@ def search_knowledge_units(
     limit: int = 15,
     sourced_only: bool = False,
     expand_taxonomy: bool = False,
+    tenant_id: Optional[str] = None,
+    target_org: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Search knowledge units using SQLite FTS5 BM25 engine-level ranking.
 
     `sourced_only` restricts results to the crawled corpus (L0).
     `expand_taxonomy` applies deterministic domain expansion before FTS5 search.
     """
+    from app.core.auth import GLOBAL_TENANT_ID, get_current_tenant_id
+
+    eff_tenant = tenant_id or get_current_tenant_id()
     init_db()
     agent_filter = " AND is_grounded_source(enriched_by, source_url)" if sourced_only else ""
     conn = get_connection()
     try:
-        match_query = _expand_query_terms(query, expand_taxonomy=expand_taxonomy) if query else ""
+        match_query = (
+            _expand_query_terms(query, expand_taxonomy=expand_taxonomy, target_org=target_org)
+            if query
+            else ""
+        )
         if not match_query:
             cursor = conn.execute(
-                f"SELECT * FROM knowledge_units WHERE 1=1{agent_filter} ORDER BY created_at DESC LIMIT ?",
-                (limit,),
+                f"SELECT * FROM knowledge_units WHERE tenant_id IN (?, ?){agent_filter} ORDER BY created_at DESC LIMIT ?",
+                (GLOBAL_TENANT_ID, eff_tenant, limit),
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -645,44 +1084,38 @@ def search_knowledge_units(
             matches = " OR ".join("k.content LIKE ?" for _ in hardware_terms)
             priority = f"CASE WHEN k.knowledge_class = 'hardware' AND ({matches}) THEN 0 ELSE 1 END, "
         sql = f"""
-        SELECT k.id, k.organization, k.knowledge_class, k.confidence, k.content, k.source_url, k.enriched_by, k.created_at,
+        SELECT k.id, k.tenant_id, k.organization, k.knowledge_class, k.confidence, k.content, k.source_url, k.enriched_by, k.created_at,
                bm25(knowledge_units_fts) AS rank
         FROM knowledge_units_fts fts
         JOIN knowledge_units k ON fts.id = k.id
-        WHERE knowledge_units_fts MATCH ?{agent_filter_k}
+        WHERE knowledge_units_fts MATCH ? AND k.tenant_id IN (?, ?){agent_filter_k}
         ORDER BY {priority}rank ASC
         LIMIT ?
         """
         try:
-            cursor = conn.execute(sql, (match_query, *[f"%{term}%" for term in hardware_terms], limit))
-            return [dict(row) for row in cursor.fetchall()]
-        except sqlite3.OperationalError as e:
-            log.warning(f"[FTS5] MATCH failed on {match_query!r}: {e}, falling back to table scan")
             cursor = conn.execute(
-                f"SELECT * FROM knowledge_units WHERE 1=1{agent_filter} ORDER BY created_at DESC LIMIT ?",
-                (limit,),
+                sql,
+                (match_query, GLOBAL_TENANT_ID, eff_tenant, *[f"%{term}%" for term in hardware_terms], limit),
             )
             return [dict(row) for row in cursor.fetchall()]
+        except sqlite3.OperationalError as e:
+            from app.core.exceptions import PersistenceError
+
+            log.error("[FTS5] MATCH query failed; refusing silent unranked fallback: %s", type(e).__name__)
+            raise PersistenceError("Knowledge search index unavailable") from e
     finally:
         conn.close()
 
 
-def add_memory(*args, **kwargs):
-    from app.memory.store import add_memory as _add_memory
-    return _add_memory(*args, **kwargs)
+def get_all_knowledge_units(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    return search_knowledge_units(limit=100, tenant_id=tenant_id)
 
 
-def add_turn(*args, **kwargs):
-    from app.memory.store import add_turn as _add_turn
-    return _add_turn(*args, **kwargs)
-
-
-
-def get_all_knowledge_units() -> List[Dict[str, Any]]:
-    return search_knowledge_units(limit=100)
-
-
-def get_competitor_facts(limit: int = 200, target_org: Optional[str] = None) -> List[Dict[str, Any]]:
+def get_competitor_facts(
+    limit: int = 200,
+    target_org: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """The digest's 'Competitor Movement Filter': rival facts only, no internal target org or legacy noise.
 
     Agent-enriched rows are excluded too — the digest must cite scraped, sourced
@@ -693,22 +1126,26 @@ def get_competitor_facts(limit: int = 200, target_org: Optional[str] = None) -> 
     adding the SCD Type 2 columns and writing dated re-crawl rows first; filtering the
     one-shot seed by created_at would return noise.
     """
+    from app.core.auth import GLOBAL_TENANT_ID, get_current_target_org, get_current_tenant_id
+
     if target_org is None:
-        target_org = settings.TARGET_ORGANIZATION
+        target_org = get_current_target_org()
+    eff_tenant = tenant_id or get_current_tenant_id()
     init_db()
     conn = get_connection()
     try:
         cursor = conn.execute(
             """
             SELECT * FROM knowledge_units
-            WHERE organization != ?
-              AND organization NOT LIKE ?
+            WHERE tenant_id IN (?, ?)
+              AND lower(trim(organization)) != lower(trim(?))
+              AND lower(trim(organization)) != lower(trim(?) || ' (us)')
               AND organization NOT LIKE '%(Us)%'
               AND is_grounded_source(enriched_by, source_url)
             ORDER BY organization, knowledge_class
             LIMIT ?
             """,
-            (target_org, f"%{target_org}%", limit),
+            (GLOBAL_TENANT_ID, eff_tenant, target_org, target_org, limit),
         )
         return [dict(row) for row in cursor.fetchall()]
     finally:

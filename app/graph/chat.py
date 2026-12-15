@@ -29,21 +29,30 @@ M9.5's /triage bridge fans these same nodes out across two agents.
 import logging
 from typing import TypedDict, List, Dict, Any, Optional, Tuple
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph, START, END
 
 from app.core.config import settings
+from app.core.evidence_capture import observe_retrieval
+from app.core.governance import evaluate_governance
 from app.core.primitives import new_id
 from app.agents.base import AGENT_REGISTRY, DEFAULT_PROVIDER
-from app.db.database import search_knowledge_units, save_decision, save_workflow_result
-from app.core.exceptions import AppException, PersistenceError, UpstreamProviderError
+from app.db.database import (
+    get_connection,
+    init_db,
+    retry_on_locked,
+    safe_rollback,
+    save_decision,
+    save_decision_conn,
+    search_knowledge_units,
+)
+from app.core.exceptions import PersistenceError, UpstreamProviderError
+from app.core.grounding_verifier import verify_grounding
 from app.core.telemetry import provider_metrics, persistence_metrics
 from app.memory import gate, graph, store
-from app.services.llm_service import LLMService, current_quota_reservation
+from app.services.llm_service import LLMService, current_quota_reservation, llm_api_key_scope, runtime_from_config
 
 log = logging.getLogger(__name__)
-
-# Risk phrases that force human (CMO) ratification regardless of confidence.
-_HIGH_RISK_TERMS = ("legal", "lawsuit", "compliance breach", "misleading", "defamation", "price war")
 
 _HISTORY_TURNS = 12   # ponytail: fixed window. Summarise older turns only if threads get long.
 _MEMORY_RECALL = 6
@@ -51,8 +60,12 @@ _FACT_RECALL = 5
 _GRAPH_RECALL = 3     # extra memories reached by traversal rather than by keyword
 _GRAPH_DEPTH = 2      # memory -> entity -> related entity -> memory
 
-_CHAT_CONTRACT = f"""
-You are in a live conversation with the CMO of {settings.TARGET_ORGANIZATION}. Reply in plain prose — no JSON,
+def _chat_contract(target_org: Optional[str] = None) -> str:
+    from app.core.auth import get_current_target_org
+
+    org = target_org or get_current_target_org()
+    return f"""
+You are in a live conversation with the CMO of {org}. Reply in plain prose — no JSON,
 no headings, no bullet lists unless you are asked for one. Be direct and specific; two to five
 sentences unless the question genuinely needs more.
 
@@ -72,10 +85,12 @@ class ChatState(TypedDict, total=False):
     thread_id: str
     message: str
     provider: str
-    api_key: Optional[str]
-    client_ip: Optional[str]
     request_id: Optional[str]
-    reservation_id: Optional[str]
+    tenant_id: Optional[str]
+    target_org: Optional[str]
+    target_industry: Optional[str]
+    created_by: Optional[str]
+    created_by_user_id: Optional[str]
     notice: Optional[str]
     telemetry: Dict[str, Any]
     user_turn_id: str
@@ -87,9 +102,13 @@ class ChatState(TypedDict, total=False):
     memory_verdict: Dict[str, Any]
     confidence: str
     risks: str
+    grounding: Dict[str, Any]
+    unsupported_claims_count: int
     escalated: bool
     escalation_reason: Optional[str]
     decision_id: str
+    _defer_persist: bool
+    _new_thread: bool
 
 
 # --- Context blocks ---------------------------------------------------------------
@@ -161,48 +180,81 @@ def _history_block(history: List[Dict[str, Any]]) -> str:
 
 # --- Nodes ------------------------------------------------------------------------
 
-def recall_for(agent_type: str, message: str) -> Dict[str, Any]:
+def recall_scoped_memories(
+    agent_type: str,
+    query: str,
+    tenant_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Recall memories strictly inside `agent_type`'s readable scope (shared ∪ own private ∪ own joint).
+
+    Shared by solo chat, /triage workers, and /api/run so the isolation boundary is enforced once.
+    """
+    scope = store.readable_namespaces(agent_type, tenant_id=tenant_id)
+    memories = store.search_memories(scope, query, limit=_MEMORY_RECALL, tenant_id=tenant_id)
+
+    # M9.4: keyword recall only finds notes that share wording with the question. The
+    # graph finds notes that share *subject matter* — "developer-first tone on H100
+    # posts" surfaces for a question about Nebius, because the corpus knows Nebius
+    # offers H100. Same scope, so this widens recall without widening access.
+    hop = graph.recall_by_graph(scope, query, depth=_GRAPH_DEPTH, limit=_GRAPH_RECALL, tenant_id=tenant_id)
+    known = {m["id"] for m in memories}
+    extra = [m for m in hop["memory_ids"] if m not in known]
+    memories += store.get_memories(extra, scope, tenant_id=tenant_id)
+    paths = [p for p in hop["paths"] if p["memory_id"] in set(extra)]
+    return {"memories": memories, "graph_paths": paths, "graph_extra_count": len(extra)}
+
+
+def recall_for(
+    agent_type: str,
+    message: str,
+    tenant_id: Optional[str] = None,
+    target_org: Optional[str] = None,
+    preloaded_facts: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """What one agent may draw on for one message: its own scope, and nothing else.
 
     Shared with the /triage bridge (M9.5), where each agent reasons privately before the
     merge. Keeping it in one function means "shared ∪ own private ∪ own joint" is decided
     once — a second copy of this scoping logic is exactly how the two would drift apart.
     """
-    scope = store.readable_namespaces(agent_type)
-    memories = store.search_memories(scope, message, limit=_MEMORY_RECALL)
+    mem_recall = recall_scoped_memories(agent_type, message, tenant_id=tenant_id)
+    memories = mem_recall["memories"]
+    paths = mem_recall["graph_paths"]
 
-    # M9.4: keyword recall only finds notes that share wording with the question. The
-    # graph finds notes that share *subject matter* — "developer-first tone on H100
-    # posts" surfaces for a question about Nebius, because the corpus knows Nebius
-    # offers H100. Same scope, so this widens recall without widening access.
-    hop = graph.recall_by_graph(scope, message, depth=_GRAPH_DEPTH, limit=_GRAPH_RECALL)
-    known = {m["id"] for m in memories}
-    extra = [m for m in hop["memory_ids"] if m not in known]
-    memories += store.get_memories(extra, scope)
-    paths = [p for p in hop["paths"] if p["memory_id"] in set(extra)]
-
-    facts = search_knowledge_units(
-        query=message, limit=_FACT_RECALL, sourced_only=True,
-        expand_taxonomy=settings.RETRIEVAL_EXPAND_TAXONOMY,
+    if preloaded_facts is not None:
+        facts = list(preloaded_facts)
+    else:
+        facts = search_knowledge_units(
+            query=message,
+            limit=_FACT_RECALL,
+            sourced_only=True,
+            expand_taxonomy=settings.RETRIEVAL_EXPAND_TAXONOMY,
+            tenant_id=tenant_id,
+            target_org=target_org,
+        )
+        observe_retrieval(agent_type, message, facts)
+    log.info(
+        f"[Recall/{agent_type}] {len(memories)} memories ({mem_recall['graph_extra_count']} via graph), "
+        f"{len(facts)} facts"
     )
-    log.info(f"[Recall/{agent_type}] {len(memories)} memories ({len(extra)} via graph), "
-             f"{len(facts)} facts")
     return {"memories": memories, "facts": facts, "graph_paths": paths}
 
 
 def _recall(state: ChatState) -> Dict[str, Any]:
-    """Load history, persist the user's turn, and retrieve from memory + corpus.
+    """Load history and retrieve from memory + corpus.
 
-    The user turn is written here so the promotion gate has a real turn id to record as
-    provenance, and so a failure further down the graph still leaves the question on record.
+    When `_defer_persist` is True (standard `run_chat`), DB writes are deferred to one
+    atomic post-LLM commit so failed provider calls never leave orphan threads/turns.
     """
-    history = store.get_turns(state["thread_id"])
-    user_turn_id = store.add_turn(state["thread_id"], "user", state["message"])
-    return {
+    tid = state.get("tenant_id")
+    history = [] if state.get("_new_thread") else store.get_turns(state["thread_id"], tenant_id=tid)
+    out: Dict[str, Any] = {
         "history": history,
-        "user_turn_id": user_turn_id,
-        **recall_for(state["agent_type"], state["message"]),
+        **recall_for(state["agent_type"], state["message"], tenant_id=tid, target_org=state.get("target_org")),
     }
+    if not state.get("_defer_persist"):
+        out["user_turn_id"] = store.add_turn(state["thread_id"], "user", state["message"], tenant_id=tid)
+    return out
 
 
 def _fallback_reply(state: ChatState) -> str:
@@ -227,71 +279,97 @@ def _fallback_reply(state: ChatState) -> str:
     return " ".join(parts)
 
 
-def _respond(state: ChatState) -> Dict[str, Any]:
+def _respond(state: ChatState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     agent_type = state["agent_type"]
-    persona = AGENT_REGISTRY[agent_type]["persona"]
+    req_id, res_id = runtime_from_config(config)
+    persona = AGENT_REGISTRY.render_persona(
+        agent_type,
+        target_org=state.get("target_org"),
+        target_industry=state.get("target_industry"),
+    )
     user_prompt = (
         f"{_memory_block(state.get('memories', []))}\n\n"
         f"{_facts_block(state.get('facts', []))}\n"
         f"{_history_block(state.get('history', []))}\n"
         f"CMO's message: {state['message']}"
     )
-    try:
-        result = LLMService.generate(
-            system_prompt=persona + _CHAT_CONTRACT,
-            user_prompt=user_prompt,
-            provider=state.get("provider", DEFAULT_PROVIDER),
-            api_key=state.get("api_key"),
-            client_ip=state.get("client_ip"),
-            request_id=state.get("request_id"),
-            reservation_id=state.get("reservation_id"),
-            temperature=0.5,
-            max_tokens=900,
-        )
-        notice = result.get("notice")
-        if result.get("source") == "mock":
-            resp = {"reply": _fallback_reply(state), "confidence": "High", "telemetry": provider_metrics(result)}
-            if notice:
-                resp["notice"] = notice
-            return resp
-        if not result.get("text", "").strip():
-            raise UpstreamProviderError("Model returned no chat answer")
-        resp = {"reply": result["text"].strip(), "confidence": "High", "telemetry": provider_metrics(result)}
-        if notice:
-            resp["notice"] = notice
-        return resp
-    except Exception as err:
-        if isinstance(err, AppException) or settings.GEMINI_API_KEY or state.get("api_key") or "quota reached" in str(err).lower():
-            raise
-        log.warning(f"[Chat/{agent_type}] worker error, generating fallback reply: {err}")
-        return {"reply": _fallback_reply(state), "confidence": "Low"}
+    result = LLMService.generate(
+        system_prompt=persona + _chat_contract(state.get("target_org")),
+        user_prompt=user_prompt,
+        provider=state.get("provider", DEFAULT_PROVIDER),
+        request_id=req_id or state.get("request_id"),
+        reservation_id=res_id,
+        temperature=0.5,
+        max_tokens=900,
+    )
+    notice = result.get("notice")
+    if result.get("source") == "mock":
+        return {
+            "reply": _fallback_reply(state),
+            "confidence": "Low",
+            "notice": notice or "Running in local mock mode (GEMINI_API_KEY not configured).",
+            "telemetry": provider_metrics(result),
+            "grounding": {
+                "grounded": True,
+                "checked": 0,
+                "unsupported": [],
+                "unsupported_count": 0,
+                "vacuous": True,
+                "skipped": "mock",
+            },
+            "unsupported_claims_count": 0,
+        }
+    reply_text = result.get("text", "").strip()
+    if not reply_text:
+        raise UpstreamProviderError("Model returned no chat answer")
+    grounding = verify_grounding(reply_text, state.get("facts", []))
+    resp: Dict[str, Any] = {
+        "reply": reply_text,
+        "confidence": "High",
+        "telemetry": provider_metrics(result),
+        "grounding": grounding,
+        "unsupported_claims_count": grounding["unsupported_count"],
+    }
+    if notice:
+        resp["notice"] = notice
+    return resp
 
 
 def _remember(state: ChatState) -> Dict[str, Any]:
     """Persist the agent turn, then run the CMO's message past the promotion gate.
 
-    Note the asymmetry, and that it is the whole point: the agent's own reply is written
-    to the transcript but is never a candidate for memory.
+    When `_defer_persist` is True, `run_chat()` commits thread + turns + memory + decision
+    atomically after generation succeeds.
     """
+    if state.get("_defer_persist"):
+        return {}
+    tid = state.get("tenant_id")
     store.add_turn(
         state["thread_id"], "agent", state["reply"],
         recalled_ids=[m["id"] for m in state.get("memories", [])],
+        tenant_id=tid,
     )
     verdict = gate.admit(
-        state["namespace"], "user", state["message"], turn_id=state.get("user_turn_id", "")
+        state["namespace"], "user", state["message"], turn_id=state.get("user_turn_id", ""),
+        tenant_id=tid,
     )
     return {"memory_verdict": verdict}
 
 
-def _governance_check(confidence: str, message: str, reply: str, risks: str = "") -> Tuple[bool, Optional[str]]:
-    """Human-in-the-loop gate: escalate low-confidence or high-risk chat decisions to the CMO."""
-    scan_text = f"{message} {reply} {risks}".lower()
-    for term in _HIGH_RISK_TERMS:
-        if term in scan_text:
-            return True, f"High-risk factor detected ('{term}') — requires CMO ratification."
-    if (confidence or "").strip().lower() == "low":
-        return True, "Low decision confidence — requires CMO ratification."
-    return False, None
+def _governance_check(
+    confidence: str,
+    message: str,
+    reply: str,
+    risks: str = "",
+    unsupported_claims_count: int = 0,
+) -> Tuple[bool, Optional[str]]:
+    """Human-in-the-loop gate delegating to shared app.core.governance.evaluate_governance."""
+    return evaluate_governance(
+        confidence,
+        texts=(message, reply),
+        risks=risks,
+        unsupported_claims_count=unsupported_claims_count,
+    )
 
 
 def _governance(state: ChatState) -> Dict[str, Any]:
@@ -300,25 +378,33 @@ def _governance(state: ChatState) -> Dict[str, Any]:
     risks = state.get("risks", "")
     message = state.get("message", "")
     reply = state.get("reply", "")
-    escalated, reason = _governance_check(confidence, message, reply, risks)
+    unsupported_claims_count = int(state.get("unsupported_claims_count", 0) or 0)
+    escalated, reason = _governance_check(
+        confidence, message, reply, risks, unsupported_claims_count=unsupported_claims_count
+    )
     record_id = new_id()
-    agent_type = state.get("agent_type", "branding")
-    telemetry = provider_metrics(state.get("telemetry", {}))
-    source = f"langgraph:chat:{agent_type}:{telemetry['model']}"
-    try:
-        save_decision(
-            decision_id=record_id,
-            goal_statement=message,
-            selected_option=f"Chat Turn ({agent_type})",
-            **persistence_metrics(telemetry),
-            confidence=confidence,
-            escalated=escalated,
-            reasoning_source=source,
-            rationale=reply[:500] if reply else f"Chat consultation with {agent_type}",
-            risks=reason or risks or "None identified",
-        )
-    except Exception as db_err:
-        raise PersistenceError("Could not persist the chat decision") from db_err
+    if not state.get("_defer_persist"):
+        agent_type = state.get("agent_type", "branding")
+        telemetry = provider_metrics(state.get("telemetry", {}))
+        source = f"langgraph:chat:{agent_type}:{telemetry['model']}"
+        try:
+            save_decision(
+                decision_id=record_id,
+                goal_statement=message,
+                selected_option=f"Chat Turn ({agent_type})",
+                **persistence_metrics(telemetry),
+                confidence=confidence,
+                escalated=escalated,
+                reasoning_source=source,
+                rationale=reply[:500] if reply else f"Chat consultation with {agent_type}",
+                risks=risks or "None identified",
+                escalation_reason=reason,
+                tenant_id=state.get("tenant_id"),
+                created_by=state.get("created_by"),
+                created_by_user_id=state.get("created_by_user_id"),
+            )
+        except Exception as db_err:
+            raise PersistenceError("Could not persist the chat decision") from db_err
     return {
         "escalated": escalated,
         "escalation_reason": reason,
@@ -347,6 +433,73 @@ _CHAT_GRAPH = _build_chat_graph()
 
 # --- Public entry point -----------------------------------------------------------
 
+@retry_on_locked()
+def _commit_chat_turn(
+    *,
+    is_new_thread: bool,
+    thread_id: str,
+    namespace: str,
+    agent_type: str,
+    message: str,
+    reply: str,
+    recalled_ids: List[str],
+    decision_id: str,
+    confidence: str,
+    escalated: bool,
+    escalation_reason: Optional[str],
+    risks: str,
+    telemetry: Dict[str, Any],
+    res_template: Dict[str, Any],
+    eff_tenant: str,
+    eff_created_by: Optional[str],
+    eff_created_uid: Optional[str],
+) -> Dict[str, Any]:
+    """Commit new thread (if any), user/agent turns, memory admission, and decision+result_json atomically."""
+    init_db()
+    conn = get_connection(isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if is_new_thread:
+            store.create_thread_conn(conn, thread_id, namespace, message, eff_tenant, user_id=eff_created_uid)
+        user_turn_id = store.add_turn_conn(conn, thread_id, "user", message, [], eff_tenant=eff_tenant)
+        store.add_turn_conn(conn, thread_id, "agent", reply, recalled_ids, eff_tenant=eff_tenant)
+        verdict = gate.admit_conn(
+            conn,
+            namespace,
+            "user",
+            message,
+            turn_id=user_turn_id,
+            eff_tenant=eff_tenant,
+            user_id=eff_created_uid,
+        )
+        res = {**res_template, "memory": verdict}
+        save_decision_conn(
+            conn,
+            decision_id=decision_id,
+            goal_statement=message,
+            selected_option=f"Chat Turn ({agent_type})",
+            **persistence_metrics(telemetry),
+            confidence=confidence,
+            escalated=escalated,
+            reasoning_source=f"langgraph:chat:{agent_type}:{telemetry['model']}",
+            rationale=reply[:500] if reply else f"Chat consultation with {agent_type}",
+            risks=risks or "None identified",
+            escalation_reason=escalation_reason,
+            workflow_type="chat",
+            result=res,
+            tenant_id=eff_tenant,
+            created_by=eff_created_by,
+            created_by_user_id=eff_created_uid,
+        )
+        conn.execute("COMMIT")
+        return res
+    except BaseException:
+        safe_rollback(conn)
+        raise
+    finally:
+        conn.close()
+
+
 def run_chat(
     agent_type: str,
     message: str,
@@ -356,50 +509,81 @@ def run_chat(
     api_key: Optional[str] = None,
     client_ip: Optional[str] = None,
     request_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+    target_org: Optional[str] = None,
+    target_industry: Optional[str] = None,
+    created_by: Optional[str] = None,
+    created_by_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One conversational turn with one agent. Creates the thread on first message."""
+    from app.core.auth import resolve_execution_scope
+
     if agent_type not in AGENT_REGISTRY:
         raise ValueError(f"unknown agent: {agent_type!r}")
     if not (message or "").strip():
         raise ValueError("message is required")
 
-    namespace = namespace or store.agent_ns(agent_type)
-    if namespace not in store.readable_namespaces(agent_type):
+    eff_tenant, eff_org, eff_industry, eff_created_by, eff_created_uid = resolve_execution_scope(
+        tenant_id=tenant_id,
+        target_org=target_org,
+        target_industry=target_industry,
+        created_by=created_by,
+        created_by_user_id=created_by_user_id,
+    )
+
+    clean_message = message.strip()
+    namespace = namespace or store.agent_ns(agent_type, tenant_id=eff_tenant)
+    if namespace not in store.readable_namespaces(agent_type, tenant_id=eff_tenant):
         raise ValueError("namespace is not readable by the selected agent")
+    is_new_thread = False
     if thread_id:
-        thread = store.get_thread(thread_id)
+        thread = store.get_thread(thread_id, tenant_id=eff_tenant)
         if thread is None:
             raise ValueError(f"unknown thread: {thread_id!r}")
         if thread["namespace"] != namespace:
             raise ValueError("thread does not belong to the selected agent namespace")
-    if not thread_id:
-        thread_id = store.create_thread(namespace, title=message.strip()[:80])
+    else:
+        thread_id = new_id()
+        is_new_thread = True
 
-    final = _CHAT_GRAPH.invoke({
-        "agent_type": agent_type,
-        "namespace": namespace,
-        "thread_id": thread_id,
-        "message": message.strip(),
-        "provider": provider,
-        "api_key": api_key,
-        "client_ip": client_ip,
-        "request_id": request_id,
-        "reservation_id": current_quota_reservation(),
-    })
+    config = {
+        "configurable": {
+            "request_id": request_id,
+            "reservation_id": current_quota_reservation(),
+        }
+    }
+    with llm_api_key_scope(api_key):
+        final = _CHAT_GRAPH.invoke({
+            "agent_type": agent_type,
+            "namespace": namespace,
+            "thread_id": thread_id,
+            "message": clean_message,
+            "provider": provider,
+            "request_id": request_id,
+            "tenant_id": eff_tenant,
+            "target_org": eff_org,
+            "target_industry": eff_industry,
+            "created_by": eff_created_by,
+            "created_by_user_id": eff_created_uid,
+            "_defer_persist": True,
+            "_new_thread": is_new_thread,
+        }, config=config)
 
     telemetry = provider_metrics(final.get("telemetry", {}))
-    res = {
+    reply = final.get("reply", "")
+    recalled_memories = final.get("memories", [])
+    res_template: Dict[str, Any] = {
         "success": True,
         "agent": agent_type,
         "namespace": namespace,
         "thread_id": thread_id,
-        "reply": final.get("reply", ""),
+        "reply": reply,
         "metrics": {**telemetry, "calls": [telemetry]},
         # Visible recall: what this answer was actually built from.
         "recall": {
             "memories": [
                 {"id": m["id"], "tier": m["tier"], "namespace": m["namespace"], "content": m["content"]}
-                for m in final.get("memories", [])
+                for m in recalled_memories
             ],
             "facts": [
                 {"organization": f["organization"], "knowledge_class": f["knowledge_class"],
@@ -410,21 +594,43 @@ def run_chat(
             # path ("Nebius > H100 > mem:...") is auditable in a way a score is not.
             "graph": final.get("graph_paths", []),
         },
-        # What the turn taught the agent, and why — shown rather than done silently.
-        "memory": final.get("memory_verdict", {}),
+        # What the turn taught the agent, and why — populated atomically inside _commit_chat_turn.
+        "memory": {},
         "governance": {
             "escalated": final.get("escalated", False),
             "escalation_reason": final.get("escalation_reason"),
             "decision_id": final.get("decision_id"),
+            "unsupported_claims_count": final.get("unsupported_claims_count", 0),
+            "grounding": final.get("grounding", {}),
         },
         "escalated": final.get("escalated", False),
         "escalation_reason": final.get("escalation_reason"),
         "decision_id": final.get("decision_id"),
     }
     if final.get("notice"):
-        res["notice"] = final["notice"]
-    save_workflow_result(final["decision_id"], "chat", res)
-    return res
+        res_template["notice"] = final["notice"]
+    try:
+        return _commit_chat_turn(
+            is_new_thread=is_new_thread,
+            thread_id=thread_id,
+            namespace=namespace,
+            agent_type=agent_type,
+            message=clean_message,
+            reply=reply,
+            recalled_ids=[m["id"] for m in recalled_memories],
+            decision_id=final["decision_id"],
+            confidence=final.get("confidence", "High"),
+            escalated=bool(final.get("escalated", False)),
+            escalation_reason=final.get("escalation_reason"),
+            risks=final.get("risks", ""),
+            telemetry=telemetry,
+            res_template=res_template,
+            eff_tenant=eff_tenant,
+            eff_created_by=eff_created_by,
+            eff_created_uid=eff_created_uid,
+        )
+    except Exception as db_err:
+        raise PersistenceError("Could not persist the chat turn") from db_err
 
 
 if __name__ == "__main__":

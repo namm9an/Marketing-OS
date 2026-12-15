@@ -183,11 +183,6 @@ class TestMemoryStore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.add_memory(ns, bad)
 
-    def test_promote_on_hit_count_validates_threshold(self):
-        for bad in (0, -1, -5):
-            with self.assertRaises(ValueError):
-                store.promote_on_hit_count(threshold=bad)
-
     def test_search_memories_promotes_only_recalled_memories_in_scope(self):
         """Cross-namespace isolation: searching branding must NEVER promote episodic memories in pr."""
         brand_ns = store.agent_ns("branding")

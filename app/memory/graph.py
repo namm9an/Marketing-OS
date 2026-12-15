@@ -48,7 +48,20 @@ _ORG_ALIASES = {
     "vast data": "VAST Data", "voltage park": "Voltage Park",
     "hyperstack": "Hyperstack", "foundry": "Foundry",
 }
-_SKUS = ("B200", "H200", "H100", "A100", "L40S", "HGX")
+_SKUS = (
+    "GB300", "GB200", "GH200", "B200", "H200", "H100", "A100",
+    "L40S", "L40", "L4", "HGX", "RTX 4090",
+)
+def _compile_sku_pattern(sku: str) -> re.Pattern[str]:
+    escaped = re.escape(sku).replace("\\ ", "\\s*")
+    return re.compile(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])", re.I)
+
+
+_SKU_PATTERNS = {sku: _compile_sku_pattern(sku) for sku in _SKUS}
+_RATE_TOKEN_RE = re.compile(
+    r"([$₹€£]\s*\d+(?:\.\d+)?(?:\s*/\s*[a-zA-Z]+)?|\b\d+(?:\.\d+)?\s*/\s*(?:hr|hour|mo|month|yr|year)\b)",
+    re.I,
+)
 
 # A pricing row says a rival *lists a price*; anything else says they merely offer it.
 # Both are read straight off knowledge_class — nothing is inferred.
@@ -71,14 +84,49 @@ def extract_entities(text: str) -> List[str]:
     """
     low = (text or "").lower()
     found = [canon for alias, canon in _ORG_ALIASES.items() if alias in low]
-    found += [sku for sku in _SKUS if re.search(rf"\b{sku}\b", text or "", re.I)]
+    found += [sku for sku in _SKUS if _SKU_PATTERNS[sku].search(text or "")]
     return sorted(set(found), key=found.index)
 
 
-def _add_edge(conn, src: str, rel: str, dst: str, namespace: str, provenance: str = "") -> None:
+def _extract_sku_rates(content: str, sku: str, all_skus: List[str]) -> List[str]:
+    """Extract rates unambiguously associated with `sku` without cross-attributing sibling SKUs."""
+    if len(all_skus) <= 1:
+        rate_part = content.split(":", 1)[1] if ":" in content else content
+        rates = _RATE_TOKEN_RE.findall(rate_part)
+        return [r.strip() for r in rates if r.strip() and any(c.isdigit() for c in r)]
+
+    segments = [seg.strip() for seg in re.split(r"[;\n|]+", content or "") if seg.strip()]
+    refined: List[str] = []
+    for seg in segments:
+        seg_skus = [s for s in all_skus if _SKU_PATTERNS[s].search(seg)]
+        if len(seg_skus) > 1 and "," in seg:
+            refined.extend(part.strip() for part in seg.split(",") if part.strip())
+        else:
+            refined.append(seg)
+
+    rates_out: List[str] = []
+    for seg in refined:
+        seg_skus = [s for s in all_skus if _SKU_PATTERNS[s].search(seg)]
+        if seg_skus == [sku]:
+            for r in _RATE_TOKEN_RE.findall(seg):
+                clean = r.strip()
+                if clean and clean not in rates_out and any(c.isdigit() for c in clean):
+                    rates_out.append(clean)
+    return rates_out
+
+
+def _add_edge(
+    conn,
+    src: str,
+    rel: str,
+    dst: str,
+    namespace: str,
+    provenance: str = "",
+    tenant_id: str = "global",
+) -> None:
     conn.execute(
-        "INSERT OR IGNORE INTO edges (id, src, rel, dst, namespace, provenance) VALUES (?, ?, ?, ?, ?, ?)",
-        (new_id(), src, rel, dst, namespace, provenance),
+        "INSERT OR IGNORE INTO edges (id, tenant_id, src, rel, dst, namespace, provenance) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (new_id(), tenant_id, src, rel, dst, namespace, provenance),
     )
 
 
@@ -86,9 +134,14 @@ def replace_corpus_edges(conn) -> int:
     """Rebuild source-derived edges inside the caller's write transaction."""
     facts = conn.execute(
         "SELECT id, organization, knowledge_class, content FROM knowledge_units "
-        "WHERE is_grounded_source(enriched_by, source_url) ORDER BY created_at DESC LIMIT 10000"
+        "WHERE tenant_id = 'global' AND is_grounded_source(enriched_by, source_url) "
+        "ORDER BY created_at DESC LIMIT 10000"
     ).fetchall()
-    conn.execute("DELETE FROM edges WHERE namespace = ?", (CORPUS_NS,))
+    conn.execute("DELETE FROM edges WHERE namespace = ? AND tenant_id = 'global'", (CORPUS_NS,))
+
+    aggregated_prices: Dict[tuple, Dict[str, Any]] = {}
+    aggregated_other: Dict[tuple, List[str]] = {}
+
     for fact in facts:
         org = (fact["organization"] or "").strip()
         if not org:
@@ -97,27 +150,56 @@ def replace_corpus_edges(conn) -> int:
         rel = _REL_FOR_CLASS.get(k_class, _DEFAULT_REL)
         content = fact["content"]
         fact_id = fact["id"]
-        for sku in extract_entities(content):
-            if sku in _SKUS:
-                provenance = f"knowledge_unit:{fact_id}"
-                if k_class == "pricing":
-                    rate_part = content.split(":", 1)[1] if ":" in content else content
-                    rates = re.findall(r"([$₹€£]?\s*\d+(?:\.\d+)?\s*(?:/[a-zA-Z]+)?)", rate_part)
-                    clean_rates = [r.strip() for r in rates if r.strip() and any(c.isdigit() for c in r)]
-                    currency = "$" if "$" in content else ("₹" if ("₹" in content or "inr" in content.lower()) else "USD")
-                    rate_meta = {
+        skus = [e for e in extract_entities(content) if e in _SKUS]
+        for sku in skus:
+            key = (org, rel, sku)
+            if k_class == "pricing":
+                clean_rates = _extract_sku_rates(content, sku, skus)
+                currency = "$" if "$" in content else ("₹" if ("₹" in content or "inr" in content.lower()) else "USD")
+                unit = "/hr" if "/hr" in content.lower() else "on-demand"
+                entry = aggregated_prices.get(key)
+                if entry is None:
+                    aggregated_prices[key] = {
                         "knowledge_unit_id": fact_id,
                         "source_fact_id": fact_id,
-                        "amount": clean_rates[0] if clean_rates else None,
-                        "rates": clean_rates[:4],
+                        "source_fact_ids": [fact_id],
+                        "fact_count": 1,
+                        "rates": list(clean_rates[:8]),
                         "currency": currency,
-                        "unit": "/hr" if "/hr" in content.lower() else "on-demand",
+                        "unit": unit,
                     }
-                    provenance = json.dumps(rate_meta)
-                _add_edge(conn, org, rel, sku, CORPUS_NS, provenance=provenance)
+                else:
+                    if fact_id not in entry["source_fact_ids"]:
+                        entry["source_fact_ids"].append(fact_id)
+                        entry["fact_count"] = len(entry["source_fact_ids"])
+                    for r in clean_rates:
+                        if r not in entry["rates"] and len(entry["rates"]) < 8:
+                            entry["rates"].append(r)
+            else:
+                token = f"knowledge_unit:{fact_id}"
+                bucket = aggregated_other.setdefault(key, [])
+                if token not in bucket:
+                    bucket.append(token)
+
+    for (org, rel, sku), entry in aggregated_prices.items():
+        rates = entry["rates"]
+        meta = {
+            "knowledge_unit_id": entry["knowledge_unit_id"],
+            "source_fact_id": entry["source_fact_id"],
+            "source_fact_ids": entry["source_fact_ids"],
+            "fact_count": entry["fact_count"],
+            "amount": rates[0] if rates else None,
+            "rates": rates,
+            "currency": entry["currency"],
+            "unit": entry["unit"],
+        }
+        _add_edge(conn, org, rel, sku, CORPUS_NS, provenance=json.dumps(meta), tenant_id="global")
+
+    for (org, rel, sku), tokens in aggregated_other.items():
+        _add_edge(conn, org, rel, sku, CORPUS_NS, provenance=",".join(tokens), tenant_id="global")
 
     total = conn.execute(
-        "SELECT COUNT(*) AS n FROM edges WHERE namespace = ?", (CORPUS_NS,)
+        "SELECT COUNT(*) AS n FROM edges WHERE namespace = ? AND tenant_id = 'global'", (CORPUS_NS,)
     ).fetchone()["n"]
     log.info(f"[Graph] corpus graph holds {total} edges over {len(facts)} sourced facts")
     return total
@@ -136,27 +218,63 @@ def rebuild_corpus_graph() -> int:
         conn.close()
 
 
-@retry_on_locked()
-def anchor_memory(memory_id: str, namespace: str, content: str) -> List[str]:
-    """Link a memory to the entities it names, inside its own namespace.
-
-    Direction is memory -> entity. The edge lives in the memory's namespace, so no other
-    agent can traverse it from either end.
-    """
-    validate_ns(namespace)
+def anchor_memory_conn(
+    conn,
+    memory_id: str,
+    namespace: str,
+    content: str,
+    eff_tenant: str,
+) -> List[str]:
+    """Insert memory -> entity anchor edges inside the caller's active write transaction."""
     entities = extract_entities(content)
     if not entities:
         return []
+    for entity in entities:
+        _add_edge(
+            conn,
+            f"{MEMORY_PREFIX}{memory_id}",
+            ANCHOR_REL,
+            entity,
+            namespace,
+            provenance=f"memory:{memory_id}",
+            tenant_id=eff_tenant,
+        )
+    return entities
+
+
+@retry_on_locked()
+def anchor_memory(
+    memory_id: str,
+    namespace: str,
+    content: str,
+    tenant_id: Optional[str] = None,
+) -> List[str]:
+    """Link a memory to the entities it names, inside its own namespace & tenant.
+
+    Direction is memory -> entity. The edge lives in the memory's namespace and tenant_id,
+    so no other agent or tenant can traverse it from either end.
+    """
+    from app.memory.store import _resolve_tenant
+
+    validate_ns(namespace)
+    eff_tenant = _resolve_tenant(namespace=namespace, tenant_id=tenant_id)
+    if not extract_entities(content):
+        return []
     init_db()
     conn = get_connection()
+    conn.isolation_level = None
     try:
-        with conn:
-            for entity in entities:
-                _add_edge(conn, f"{MEMORY_PREFIX}{memory_id}", ANCHOR_REL, entity, namespace,
-                          provenance=f"memory:{memory_id}")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            entities = anchor_memory_conn(conn, memory_id, namespace, content, eff_tenant)
+            conn.execute("COMMIT")
+            return entities
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
     finally:
         conn.close()
-    return entities
 
 
 # --- Scoped traversal ---------------------------------------------------------------
@@ -167,9 +285,9 @@ def anchor_memory(memory_id: str, namespace: str, content: str) -> List[str]:
 _TRAVERSE_SQL = """
 WITH RECURSIVE
   scoped(a, rel, b) AS (
-      SELECT src, rel, dst FROM edges WHERE namespace IN ({ns})
+      SELECT src, rel, dst FROM edges WHERE namespace IN ({ns}) AND tenant_id IN ('global', ?)
       UNION ALL
-      SELECT dst, rel, src FROM edges WHERE namespace IN ({ns})
+      SELECT dst, rel, src FROM edges WHERE namespace IN ({ns}) AND tenant_id IN ('global', ?)
   ),
   walk(node, depth, path) AS (
       SELECT value, 0, value FROM json_each(?)
@@ -182,22 +300,31 @@ SELECT node, MIN(depth) AS depth, path FROM walk WHERE depth > 0 GROUP BY node
 """
 
 
-def traverse(namespaces: List[str], seeds: List[str], depth: int = 2) -> List[Dict[str, Any]]:
-    """Nodes reachable from `seeds` within `depth` hops, restricted to `namespaces`.
+def traverse(
+    namespaces: List[str],
+    seeds: List[str],
+    depth: int = 2,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Nodes reachable from `seeds` within `depth` hops, restricted to `namespaces` and `tenant_id`.
 
     Each result carries the path that reached it — that path is the auditable evidence.
     """
+    from app.memory.store import _resolve_tenant
+
     if not namespaces or not seeds:
         return []
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     for ns in namespaces:
         validate_ns(ns)
+        _resolve_tenant(namespace=ns, tenant_id=eff_tenant)
     init_db()
     placeholders = ",".join("?" * len(namespaces))
     sql = _TRAVERSE_SQL.format(ns=placeholders)
     conn = get_connection()
     try:
         rows = conn.execute(
-            sql, (*namespaces, *namespaces, json.dumps(seeds), depth)
+            sql, (*namespaces, eff_tenant, *namespaces, eff_tenant, json.dumps(seeds), depth)
         ).fetchall()
     finally:
         conn.close()
@@ -205,7 +332,11 @@ def traverse(namespaces: List[str], seeds: List[str], depth: int = 2) -> List[Di
 
 
 def recall_by_graph(
-    namespaces: List[str], message: str, depth: int = 2, limit: int = 4
+    namespaces: List[str],
+    message: str,
+    depth: int = 2,
+    limit: int = 4,
+    tenant_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Memories reachable from the entities named in `message`, and how they were reached.
 
@@ -216,7 +347,7 @@ def recall_by_graph(
     if not seeds:
         return {"seeds": [], "memory_ids": [], "paths": []}
 
-    reached = traverse(namespaces, seeds, depth=depth)
+    reached = traverse(namespaces, seeds, depth=depth, tenant_id=tenant_id)
     memory_ids, paths = [], []
     for row in reached:
         if row["node"].startswith(MEMORY_PREFIX):
@@ -241,10 +372,12 @@ def shared_sku_links(min_shared: int = 1) -> List[Dict[str, Any]]:
     try:
         rows = conn.execute(
             """
-            SELECT a.src AS org_a, b.src AS org_b, a.dst AS sku
+            SELECT DISTINCT a.src AS org_a, b.src AS org_b, a.dst AS sku
             FROM edges a JOIN edges b
               ON a.dst = b.dst AND a.src < b.src
             WHERE a.namespace = ? AND b.namespace = ?
+              AND a.tenant_id = 'global' AND b.tenant_id = 'global'
+              AND a.rel IN ('offers', 'prices') AND b.rel IN ('offers', 'prices')
             """,
             (CORPUS_NS, CORPUS_NS),
         ).fetchall()

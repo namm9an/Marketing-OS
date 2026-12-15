@@ -4,7 +4,12 @@ import json
 from contextlib import closing
 from pathlib import Path
 
-from app.core.grounding import is_grounded_source
+from app.core.grounding import (
+    JUNK_SIGNATURES,
+    PAGE_CHROME_SIGNATURES,
+    is_grounded_source,
+    is_valid_corpus_content,
+)
 from app.core.primitives import content_hash
 from app.db.database import get_connection, init_db, retry_on_locked
 from app.memory.graph import replace_corpus_edges
@@ -19,21 +24,6 @@ LEGACY_CONTENT_PREFIXES = {
     "positioning": "Official Website Positioning:",
     "documentation": "Verified Subpage Documentation:",
 }
-
-JUNK_SIGNATURES = (
-    "404", "page not found", "not found", "oops!",
-    "403", "forbidden", "access denied", "just a moment",
-)
-PAGE_CHROME_SIGNATURES = (
-    "this website stores cookies", "these cookies are used to collect information",
-    "company partner investor resources careers", "resources careers contact sign in",
-    "skip to main content", "search docs or ask ai", "investors contact sales log in",
-)
-
-
-def is_valid_corpus_content(text: str, min_len: int = 40) -> bool:
-    clean = " ".join((text or "").lower().split())
-    return len(clean) >= min_len and not any(sig in clean for sig in JUNK_SIGNATURES + PAGE_CHROME_SIGNATURES)
 
 
 def _source_key(organization, knowledge_class, source_url, content):

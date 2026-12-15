@@ -29,6 +29,7 @@ only if real transcripts show it dropping signal the user then has to repeat.
 import re
 from typing import Any, Dict, List, Optional
 
+from app.core.primitives import new_id
 from app.db.database import _keywords as keywords, retry_on_locked
 from app.memory import graph, store
 
@@ -81,23 +82,45 @@ def classify(role: str, content: str) -> Optional[str]:
     text = (content or "").strip()
     if len(text) < _MIN_LENGTH:
         return None
+    # Questions ask — they do not assert standing corrections, decisions, or preferences.
+    if text.endswith("?"):
+        return None
     for category, pattern in _CATEGORY_PATTERNS:
         if pattern.search(text):
-            # A question mentioning a preference is asking about one, not stating one.
-            # Corrections survive this: "no, don't we already avoid that?" is still a no.
-            if text.endswith("?") and category != "correction":
-                return None
             return category
     return None
 
 
-def _near_duplicates(namespace: str, content: str) -> List[Dict[str, Any]]:
+def _near_duplicates(
+    namespace: str,
+    content: str,
+    tenant_id: Optional[str] = None,
+    *,
+    conn=None,
+) -> List[Dict[str, Any]]:
     """Prior memories in this namespace saying substantially the same thing."""
     terms = set(keywords(content))
     if not terms:
         return []
+    eff_tenant = store._resolve_tenant(namespace=namespace, tenant_id=tenant_id)
+    own_conn = conn is None
+    if own_conn:
+        store.init_db()
+        conn = store.get_connection()
+    try:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, tier, content FROM memories "
+                "WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC",
+                (eff_tenant, namespace),
+            ).fetchall()
+        ]
+    finally:
+        if own_conn:
+            conn.close()
     out = []
-    for row in store.list_memories(namespace, limit=200):
+    for row in rows:
         other = set(keywords(row["content"]))
         shared = terms & other
         if len(shared) < _MIN_SHARED_TERMS:
@@ -107,42 +130,20 @@ def _near_duplicates(namespace: str, content: str) -> List[Dict[str, Any]]:
     return out
 
 
-def check_hit_count_promotion(memory_id: str, threshold: int = _PROMOTE_AFTER) -> bool:
-    """Evaluate episodic-to-semantic promotion when hit_count reaches or exceeds threshold (3)."""
-    store.init_db()
-    conn = store.get_connection()
-    try:
-        row = conn.execute(
-            "SELECT tier, hit_count FROM memories WHERE id = ?", (memory_id,)
-        ).fetchone()
-        should_promote = bool(row and row["tier"] == "episodic" and row["hit_count"] >= threshold)
-    finally:
-        conn.close()
-    if should_promote:
-        store.promote_memory(memory_id, tier="semantic")
-        return True
-    return False
+def admit_conn(
+    conn,
+    namespace: str,
+    role: str,
+    content: str,
+    *,
+    turn_id: str = "",
+    eff_tenant: str = "default",
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run promotion gate admission + anchoring inside the caller's active write transaction."""
+    from app.core.auth import get_current_actor
+    from app.services.llm_service import redact_credentials
 
-
-@retry_on_locked()
-def _touch_memory_exact(memory_id: str) -> None:
-    conn = store.get_connection()
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE memories SET hit_count = hit_count + 1, last_used_at = datetime('now') WHERE id = ?",
-                (memory_id,),
-            )
-    finally:
-        conn.close()
-
-
-def admit(namespace: str, role: str, content: str, turn_id: str = "") -> Dict[str, Any]:
-    """Run one turn past the gate. Writes at most one memory, only to `namespace`.
-
-    Returns the verdict either way — the chat layer surfaces it, so the user can see
-    what was remembered and what was not rather than guessing.
-    """
     store.validate_ns(namespace)
     if role != "user":
         return {
@@ -155,40 +156,113 @@ def admit(namespace: str, role: str, content: str, turn_id: str = "") -> Dict[st
     if category is None:
         return {"admitted": False, "reason": "not user-sourced signal", "memory_id": None}
 
-    dupes = _near_duplicates(namespace, content)
-    exact = next((d for d in dupes if _norm(d["content"]) == _norm(content)), None)
+    if user_id is None:
+        _, user_id = get_current_actor()
+    clean_content = redact_credentials(content.strip())
+    provenance = f"user:{category}:{turn_id}" if turn_id else f"user:{category}"
+
+    dupes = _near_duplicates(namespace, content, tenant_id=eff_tenant, conn=conn)
+    exact = next((d for d in dupes if _norm(d["content"]) == _norm(clean_content)), None)
     if exact:
         # Restating something verbatim IS the repetition signal — increment hit_count
         # and promote in place rather than accumulating identical rows.
-        _touch_memory_exact(exact["id"])
-
-        if exact["tier"] != "semantic":
-            store.promote_memory(exact["id"])
+        conn.execute(
+            "UPDATE memories SET hit_count = hit_count + 1, "
+            "last_used_at = datetime('now'), tier = 'semantic' "
+            "WHERE id = ? AND tenant_id = ?",
+            (exact["id"], eff_tenant),
+        )
         return {
-            "admitted": True, "reason": f"{category} restated — promoted to semantic",
-            "memory_id": exact["id"], "tier": "semantic", "category": category,
+            "admitted": True,
+            "reason": f"{category} restated — promoted to semantic",
+            "memory_id": exact["id"],
+            "tier": "semantic",
+            "category": category,
         }
 
     tier = "semantic" if len(dupes) + 1 >= _PROMOTE_AFTER else "episodic"
-    memory_id = store.add_memory(
-        namespace,
-        content.strip(),
-        tier=tier,
-        provenance=f"user:{category}:{turn_id}" if turn_id else f"user:{category}",
-        confidence=_CONFIDENCE[category],
+    memory_id = new_id()
+    conn.execute(
+        """
+        INSERT INTO memories
+            (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            memory_id,
+            eff_tenant,
+            user_id,
+            namespace,
+            tier,
+            clean_content,
+            provenance,
+            _CONFIDENCE[category],
+            turn_id or None,
+        ),
     )
-    # M9.4: link the new memory to the entities it names, inside its own namespace, so
-    # it is reachable by traversal and not only by keyword. Anchoring happens *after*
-    # admission on purpose — the graph raises recall, it never widens what gets in.
-    anchors = graph.anchor_memory(memory_id, namespace, content)
+    # M9.4: link the new memory to the entities it names inside the same atomic transaction.
+    anchors = graph.anchor_memory_conn(conn, memory_id, namespace, content, eff_tenant)
 
     reason = f"{category} admitted"
     if tier == "semantic":
         reason += f" (recurring, {len(dupes) + 1} occurrences — promoted)"
     return {
-        "admitted": True, "reason": reason, "memory_id": memory_id,
-        "tier": tier, "category": category, "anchors": anchors,
+        "admitted": True,
+        "reason": reason,
+        "memory_id": memory_id,
+        "tier": tier,
+        "category": category,
+        "anchors": anchors,
     }
+
+
+@retry_on_locked()
+def admit(
+    namespace: str,
+    role: str,
+    content: str,
+    turn_id: str = "",
+    tenant_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Run one turn past the gate. Writes at most one memory, only to `namespace`.
+
+    Duplicate check, memory write/promotion, and graph anchoring execute in one atomic
+    BEGIN IMMEDIATE transaction so concurrent turns cannot race and failed anchoring
+    never leaves an orphaned memory row behind.
+    """
+    store.validate_ns(namespace)
+    eff_tenant = store._resolve_tenant(namespace=namespace, tenant_id=tenant_id)
+    if role != "user":
+        return {
+            "admitted": False,
+            "reason": "model prose is strictly blocked from memory (role != 'user')",
+            "memory_id": None,
+        }
+
+    if classify(role, content) is None:
+        return {"admitted": False, "reason": "not user-sourced signal", "memory_id": None}
+
+    store.init_db()
+    conn = store.get_connection(isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            verdict = admit_conn(
+                conn,
+                namespace,
+                role,
+                content,
+                turn_id=turn_id,
+                eff_tenant=eff_tenant,
+            )
+            conn.execute("COMMIT")
+            return verdict
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.close()
 
 
 if __name__ == "__main__":

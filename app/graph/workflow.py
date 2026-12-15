@@ -27,20 +27,20 @@ import logging
 import os
 from typing import Dict, Any, Optional, Tuple
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph, START, END
 
 from app.agents.base import run_agent, AGENT_REGISTRY, DEFAULT_PROVIDER
+from app.core.governance import evaluate_governance
+from app.graph.chat import recall_scoped_memories
 from app.graph.state import SwarmState
-from app.db.database import save_decision, save_workflow_result
-from app.services.llm_service import current_quota_reservation
+from app.db.database import save_decision
+from app.services.llm_service import current_quota_reservation, llm_api_key_scope, runtime_from_config
 from app.core.telemetry import provider_metrics, persistence_metrics
 from app.core.primitives import new_id
-from app.core.exceptions import AppException, PersistenceError
+from app.core.exceptions import PersistenceError
 
 log = logging.getLogger(__name__)
-
-# Risk phrases that force human (CMO) ratification regardless of confidence.
-_HIGH_RISK_TERMS = ("legal", "lawsuit", "compliance breach", "misleading", "defamation", "price war")
 
 
 def _governance_check(
@@ -49,15 +49,17 @@ def _governance_check(
     goal_statement: str = "",
     statement: str = "",
     rationale: str = "",
+    invalid_evidence_ids_count: int = 0,
+    unsupported_claims_count: int = 0,
 ) -> Tuple[bool, Optional[str]]:
-    """Human-in-the-loop gate: escalate low-confidence or high-risk decisions to the CMO."""
-    if (confidence or "").strip().lower() == "low":
-        return True, "Low decision confidence — requires CMO ratification."
-    scan_text = f"{risks} {goal_statement} {statement} {rationale}".lower()
-    for term in _HIGH_RISK_TERMS:
-        if term in scan_text:
-            return True, f"High-risk factor detected ('{term}') — requires CMO ratification."
-    return False, None
+    """Human-in-the-loop gate delegating to shared app.core.governance.evaluate_governance."""
+    return evaluate_governance(
+        confidence,
+        texts=(goal_statement, statement, rationale),
+        risks=risks,
+        invalid_evidence_ids_count=invalid_evidence_ids_count,
+        unsupported_claims_count=unsupported_claims_count,
+    )
 
 
 def _langfuse_handler():
@@ -75,53 +77,51 @@ def _langfuse_handler():
 # --- Graph nodes -----------------------------------------------------------------
 
 def _supervisor(state: SwarmState) -> Dict[str, Any]:
-    """Normalize the requested agent and hand off. Deterministic for single-agent runs."""
+    """Normalize the requested agent and hand off. Rejects unknown agents explicitly."""
     active = (state.get("active_agent") or "branding").lower().strip()
     if active not in AGENT_REGISTRY:
-        active = "branding"
+        raise ValueError(f"unknown agent: {active!r}")
     log.info(f"[Supervisor] routing to '{active}' agent node")
     return {"active_agent": active}
 
 
 def _make_worker(agent_type: str):
     """One worker body per registry entry — distinct traced node, shared implementation."""
-    def worker(state: SwarmState) -> Dict[str, Any]:
-        try:
-            parsed = run_agent(
-                agent_type,
-                state["goal_statement"],
-                provider=state.get("provider", DEFAULT_PROVIDER),
-                api_key=state.get("api_key"),
-                client_ip=state.get("client_ip"),
-                request_id=state.get("request_id"),
-                reservation_id=state.get("reservation_id"),
-            )
-            return {
-                "telemetry": provider_metrics(parsed),
-                "selected_option": parsed.get("selected_option"),
-                "positioning_statement": parsed.get("statement"),
-                "rationale": parsed.get("rationale"),
-                "risks": parsed.get("risks"),
-                "confidence": parsed.get("confidence", "High"),
-                "notice": parsed.get("notice"),
-                "retrieval_ms": parsed.get("retrieval_ms", 0.0),
-                "facts_retrieved": parsed.get("facts_retrieved", 0),
-                "evidence_ids": parsed.get("evidence_ids", []),
-                "invalid_evidence_ids_count": parsed.get("invalid_evidence_ids_count", 0),
-            }
-        except Exception as err:
-            # If server API key is configured or explicit key provided, visibly report provider failures
-            from app.core.config import settings
-            if isinstance(err, AppException) or settings.GEMINI_API_KEY or state.get("api_key") or "quota reached" in str(err).lower():
-                raise
-            log.warning(f"[{agent_type}] worker error, generating fallback response: {err}")
-            return {
-                "selected_option": f"{agent_type.replace('_', ' ').title()} Strategy (Fallback)",
-                "positioning_statement": f"Operational briefing fallback for {agent_type} under degraded mode.",
-                "rationale": f"Execution fallback triggered due to: {err}",
-                "risks": "Low-confidence fallback output.",
-                "confidence": "Low",
-            }
+    def worker(state: SwarmState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
+        req_id, res_id = runtime_from_config(config)
+        tid = state.get("tenant_id")
+        recalled = recall_scoped_memories(agent_type, state["goal_statement"], tenant_id=tid)
+        memories = recalled["memories"]
+        parsed = run_agent(
+            agent_type,
+            state["goal_statement"],
+            provider=state.get("provider", DEFAULT_PROVIDER),
+            request_id=req_id or state.get("request_id"),
+            reservation_id=res_id,
+            tenant_id=tid,
+            target_org=state.get("target_org"),
+            target_industry=state.get("target_industry"),
+            memories=memories,
+        )
+        return {
+            "telemetry": provider_metrics(parsed),
+            "selected_option": parsed.get("selected_option"),
+            "positioning_statement": parsed.get("statement"),
+            "rationale": parsed.get("rationale"),
+            "risks": parsed.get("risks"),
+            "confidence": parsed.get("confidence", "High"),
+            "notice": parsed.get("notice"),
+            "retrieval_ms": parsed.get("retrieval_ms", 0.0),
+            "facts_retrieved": parsed.get("facts_retrieved", 0),
+            "evidence_ids": parsed.get("evidence_ids", []),
+            "invalid_evidence_ids_count": parsed.get("invalid_evidence_ids_count", 0),
+            "unsupported_claims_count": parsed.get("unsupported_claims_count", 0),
+            "grounding": parsed.get("grounding", {}),
+            "recalled_memories": [
+                {"id": m["id"], "tier": m["tier"], "namespace": m["namespace"], "content": m["content"]}
+                for m in memories
+            ],
+        }
     worker.__name__ = f"{agent_type}_agent"
     return worker
 
@@ -133,34 +133,43 @@ def _governance(state: SwarmState) -> Dict[str, Any]:
     goal_statement = state.get("goal_statement", "")
     statement = state.get("positioning_statement", "")
     rationale = state.get("rationale", "")
+    invalid_evidence_ids_count = int(state.get("invalid_evidence_ids_count", 0) or 0)
+    unsupported_claims_count = int(state.get("unsupported_claims_count", 0) or 0)
     escalated, reason = _governance_check(
         confidence,
         risks=risks,
         goal_statement=goal_statement,
         statement=statement,
         rationale=rationale,
+        invalid_evidence_ids_count=invalid_evidence_ids_count,
+        unsupported_claims_count=unsupported_claims_count,
     )
     record_id = new_id()
-    telemetry = provider_metrics(state.get("telemetry", {}))
-    source = f"langgraph:{state.get('active_agent')}:{telemetry['model']}"
-    try:
-        save_decision(
-            decision_id=record_id,
-            goal_statement=goal_statement,
-            selected_option=state.get("selected_option") or "Strategy Brief",
-            confidence=confidence,
-            escalated=escalated,
-            reasoning_source=source,
-            rationale=rationale,
-            risks=reason or risks or "None identified",
-            **persistence_metrics(telemetry),
-            retrieval_ms=state.get("retrieval_ms", 0.0),
-            facts_retrieved=state.get("facts_retrieved", 0),
-            evidence_ids=state.get("evidence_ids", []),
-            invalid_evidence_ids_count=state.get("invalid_evidence_ids_count", 0),
-        )
-    except Exception as db_err:
-        raise PersistenceError("Could not persist the decision") from db_err
+    if not state.get("_defer_persist"):
+        telemetry = provider_metrics(state.get("telemetry", {}))
+        source = f"langgraph:{state.get('active_agent')}:{telemetry['model']}"
+        try:
+            save_decision(
+                decision_id=record_id,
+                goal_statement=goal_statement,
+                selected_option=state.get("selected_option") or "Strategy Brief",
+                confidence=confidence,
+                escalated=escalated,
+                reasoning_source=source,
+                rationale=rationale,
+                risks=risks or "None identified",
+                escalation_reason=reason,
+                **persistence_metrics(telemetry),
+                retrieval_ms=state.get("retrieval_ms", 0.0),
+                facts_retrieved=state.get("facts_retrieved", 0),
+                evidence_ids=state.get("evidence_ids", []),
+                invalid_evidence_ids_count=invalid_evidence_ids_count,
+                tenant_id=state.get("tenant_id"),
+                created_by=state.get("created_by"),
+                created_by_user_id=state.get("created_by_user_id"),
+            )
+        except Exception as db_err:
+            raise PersistenceError("Could not persist the decision") from db_err
     return {"escalated": escalated, "escalation_reason": reason, "decision_id": record_id}
 
 
@@ -198,24 +207,48 @@ class SwarmWorkflowEngine:
         api_key: Optional[str] = None,
         client_ip: Optional[str] = None,
         request_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        target_org: Optional[str] = None,
+        target_industry: Optional[str] = None,
+        created_by: Optional[str] = None,
+        created_by_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        from app.core.auth import resolve_execution_scope
+
+        eff_tenant, eff_org, eff_industry, eff_created_by, eff_created_uid = resolve_execution_scope(
+            tenant_id=tenant_id,
+            target_org=target_org,
+            target_industry=target_industry,
+            created_by=created_by,
+            created_by_user_id=created_by_user_id,
+        )
+
         initial: SwarmState = {
             "goal_statement": goal_statement,
             "active_agent": agent_type,
             "provider": provider,
             "messages": [],
             "knowledge_units": [],
-            "api_key": api_key,
-            "client_ip": client_ip,
             "request_id": request_id,
-            "reservation_id": current_quota_reservation(),
+            "tenant_id": eff_tenant,
+            "target_org": eff_org,
+            "target_industry": eff_industry,
+            "created_by": eff_created_by,
+            "created_by_user_id": eff_created_uid,
+            "_defer_persist": True,
         }
-        config: Dict[str, Any] = {}
+        config: Dict[str, Any] = {
+            "configurable": {
+                "request_id": request_id,
+                "reservation_id": current_quota_reservation(),
+            }
+        }
         handler = _langfuse_handler()
         if handler is not None:
             config["callbacks"] = [handler]
 
-        final = _GRAPH.invoke(initial, config=config)
+        with llm_api_key_scope(api_key):
+            final = _GRAPH.invoke(initial, config=config)
 
         selected_option = final.get("selected_option") or "Strategy Brief"
         confidence = final.get("confidence") or "High"
@@ -235,6 +268,7 @@ class SwarmWorkflowEngine:
             "facts_retrieved": final.get("facts_retrieved", 0),
             "evidence_ids": final.get("evidence_ids", []),
             "invalid_evidence_ids_count": final.get("invalid_evidence_ids_count", 0),
+            "unsupported_claims_count": final.get("unsupported_claims_count", 0),
         }
         res = {
             "success": True,
@@ -250,7 +284,9 @@ class SwarmWorkflowEngine:
                 "facts_retrieved": decision_payload["facts_retrieved"],
                 "evidence_ids": decision_payload["evidence_ids"],
                 "invalid_evidence_ids_count": decision_payload["invalid_evidence_ids_count"],
+                "unsupported_claims_count": decision_payload["unsupported_claims_count"],
             },
+            "grounding": final.get("grounding", {}),
             "knowledge_units": [
                 {
                     "class": "fact",
@@ -262,7 +298,30 @@ class SwarmWorkflowEngine:
         if final.get("notice"):
             res["notice"] = final["notice"]
         res["goalStatement"] = goal_statement
-        save_workflow_result(final["decision_id"], "run", res)
+        try:
+            save_decision(
+                decision_id=final["decision_id"],
+                goal_statement=goal_statement,
+                selected_option=selected_option,
+                confidence=confidence,
+                escalated=bool(final.get("escalated", False)),
+                reasoning_source=decision_payload["reasoning_source"],
+                rationale=decision_payload["rationale"],
+                risks=decision_payload["risks"] or "None identified",
+                escalation_reason=final.get("escalation_reason"),
+                workflow_type="run",
+                result=res,
+                **persistence_metrics(telemetry),
+                retrieval_ms=decision_payload["retrieval_ms"],
+                facts_retrieved=decision_payload["facts_retrieved"],
+                evidence_ids=decision_payload["evidence_ids"],
+                invalid_evidence_ids_count=decision_payload["invalid_evidence_ids_count"],
+                tenant_id=eff_tenant,
+                created_by=eff_created_by,
+                created_by_user_id=eff_created_uid,
+            )
+        except Exception as db_err:
+            raise PersistenceError("Could not persist the decision") from db_err
         return res
 
 

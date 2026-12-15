@@ -26,44 +26,98 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.core.primitives import new_id
-from app.db.database import get_connection, init_db, retry_on_locked
+from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
 from app.db.database import _keywords as keywords  # same tokenizer the corpus retrieval uses
 
 CORPUS_NS = "corpus:global"
 TIERS = ("episodic", "semantic")
+_MAX_SEARCH_CANDIDATES = 500
 
-# design_doc.md §9.4. Strict namespace schema: corpus:<name>, agent:<name>, or triage:<a_name>+<b_name>
+# design_doc.md §9.4. Strict namespace schema: optional tenant:<id>: prefix + corpus:<name>, agent:<name>, or triage:<a>+<b>
 _NAMESPACE_RE = re.compile(
-    r"^(corpus:[a-zA-Z0-9_-]+|agent:[a-zA-Z0-9_-]+|triage:[a-zA-Z0-9_-]+(?:\+[a-zA-Z0-9_-]+)+)$"
+    r"^(?:tenant:[a-zA-Z0-9_-]+:)?(?:corpus:[a-zA-Z0-9_-]+|agent:[a-zA-Z0-9_-]+|triage:[a-zA-Z0-9_-]+(?:\+[a-zA-Z0-9_-]+)+)$"
 )
+_TENANT_PREFIX_RE = re.compile(r"^tenant:([a-zA-Z0-9_-]+):(.*)$")
+
+
+def _strip_tenant_prefix(namespace: str) -> tuple[Optional[str], str]:
+    m = _TENANT_PREFIX_RE.match(namespace or "")
+    if m:
+        return m.group(1), m.group(2)
+    return None, namespace
+
+
+def ns_tenant(namespace: str) -> Optional[str]:
+    """Return the tenant id encoded in a `tenant:<id>:...` namespace, or None."""
+    tid, _ = _strip_tenant_prefix(namespace)
+    return tid
+
+
+def _resolve_tenant(namespace: Optional[str] = None, tenant_id: Optional[str] = None) -> str:
+    """Resolve effective tenant_id and reject cross-tenant or unprefixed private namespace mismatches."""
+    from app.core.auth import DEFAULT_TENANT_ID, get_current_tenant_id
+
+    eff = tenant_id or get_current_tenant_id() or DEFAULT_TENANT_ID
+    if namespace:
+        ns_tid, bare = _strip_tenant_prefix(namespace)
+        if ns_tid is not None and ns_tid != eff:
+            raise ValueError(f"cross-tenant namespace mismatch: {namespace!r} for tenant {eff!r}")
+        if ns_tid is None and eff != DEFAULT_TENANT_ID and not bare.startswith("corpus:"):
+            raise ValueError(f"unprefixed private namespace {namespace!r} is forbidden for tenant {eff!r}")
+    return eff
 
 
 # --- Namespace algebra -------------------------------------------------------------
 
-def agent_ns(agent_type: str) -> str:
+def agent_ns(agent_type: str, tenant_id: Optional[str] = None) -> str:
+    from app.core.auth import DEFAULT_TENANT_ID, get_current_tenant_id
+
     if not agent_type or not re.match(r"^[a-zA-Z0-9_-]+$", agent_type):
         raise ValueError(f"invalid agent_type: {agent_type!r}")
+    tid = tenant_id if tenant_id is not None else get_current_tenant_id()
+    if tid and tid != DEFAULT_TENANT_ID:
+        if not re.match(r"^[a-zA-Z0-9_-]+$", tid):
+            raise ValueError(f"invalid tenant_id: {tid!r}")
+        return f"tenant:{tid}:agent:{agent_type}"
     return f"agent:{agent_type}"
 
 
-def triage_ns(a: str, b: str) -> str:
+def scoped_agent_ns(tenant_id: str, agent_type: str) -> str:
+    """Always return canonical `tenant:<id>:agent:<name>` namespace string."""
+    if not tenant_id or not re.match(r"^[a-zA-Z0-9_-]+$", tenant_id):
+        raise ValueError(f"invalid tenant_id: {tenant_id!r}")
+    if not agent_type or not re.match(r"^[a-zA-Z0-9_-]+$", agent_type):
+        raise ValueError(f"invalid agent_type: {agent_type!r}")
+    return f"tenant:{tenant_id}:agent:{agent_type}"
+
+
+def triage_ns(a: str, b: str, tenant_id: Optional[str] = None) -> str:
     """Members are sorted so the pair tag is stable whichever order they were named."""
+    from app.core.auth import DEFAULT_TENANT_ID, get_current_tenant_id
+
     if not a or not b or not re.match(r"^[a-zA-Z0-9_-]+$", a) or not re.match(r"^[a-zA-Z0-9_-]+$", b):
         raise ValueError(f"invalid agent names in triage_ns: {a!r}, {b!r}")
     if a == b:
         raise ValueError(f"triage requires two distinct agents, got {a!r} and {b!r}")
-    return "triage:" + "+".join(sorted([a, b]))
+    pair = "triage:" + "+".join(sorted([a, b]))
+    tid = tenant_id if tenant_id is not None else get_current_tenant_id()
+    if tid and tid != DEFAULT_TENANT_ID:
+        if not re.match(r"^[a-zA-Z0-9_-]+$", tid):
+            raise ValueError(f"invalid tenant_id: {tid!r}")
+        return f"tenant:{tid}:{pair}"
+    return pair
 
 
 def ns_members(namespace: str) -> set:
     """Which agents own this namespace. Empty for the shared corpus."""
     if not namespace or not isinstance(namespace, str):
         return set()
-    if namespace.startswith("agent:"):
-        member = namespace[len("agent:"):]
+    _, bare = _strip_tenant_prefix(namespace)
+    if bare.startswith("agent:"):
+        member = bare[len("agent:"):]
         return {member} if member else set()
-    if namespace.startswith("triage:"):
-        return {m for m in namespace[len("triage:"):].split("+") if m}
+    if bare.startswith("triage:"):
+        return {m for m in bare[len("triage:"):].split("+") if m}
     return set()
 
 
@@ -73,8 +127,8 @@ def validate_ns(namespace: str) -> str:
     return namespace
 
 
-def readable_namespaces(agent_type: str) -> List[str]:
-    """The scope one agent may read: shared ∪ own private ∪ own joint.
+def readable_namespaces(agent_type: str, tenant_id: Optional[str] = None) -> List[str]:
+    """The scope one agent may read: shared ∪ own private ∪ own joint (strictly tenant-scoped).
 
     Joint namespaces are matched by *exact membership*, never by substring. A
     `LIKE '%pr%'` would hand the PR agent `triage:product_marketing+social`, which is
@@ -82,19 +136,24 @@ def readable_namespaces(agent_type: str) -> List[str]:
     """
     if not agent_type or not re.match(r"^[a-zA-Z0-9_-]+$", agent_type):
         raise ValueError(f"invalid agent_type: {agent_type!r}")
-    own = agent_ns(agent_type)
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
+    own = agent_ns(agent_type, tenant_id=eff_tenant)
     validate_ns(own)
+    triage_like = f"tenant:{eff_tenant}:triage:%" if eff_tenant != "default" else "triage:%"
     init_db()
     conn = get_connection()
     try:
         mem_rows = conn.execute(
-            "SELECT DISTINCT namespace FROM memories WHERE namespace LIKE 'triage:%'"
+            "SELECT DISTINCT namespace FROM memories WHERE tenant_id = ? AND namespace LIKE ?",
+            (eff_tenant, triage_like),
         ).fetchall()
         edge_rows = conn.execute(
-            "SELECT DISTINCT namespace FROM edges WHERE namespace LIKE 'triage:%'"
+            "SELECT DISTINCT namespace FROM edges WHERE tenant_id = ? AND namespace LIKE ?",
+            (eff_tenant, triage_like),
         ).fetchall()
         thread_rows = conn.execute(
-            "SELECT DISTINCT namespace FROM threads WHERE namespace LIKE 'triage:%'"
+            "SELECT DISTINCT namespace FROM threads WHERE tenant_id = ? AND namespace LIKE ?",
+            (eff_tenant, triage_like),
         ).fetchall()
         all_triage = (
             {r["namespace"] for r in mem_rows}
@@ -117,10 +176,16 @@ def add_memory(
     provenance: str = "",
     confidence: str = "medium",
     source_turn_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+    user_id: Optional[str] = None,
 ) -> str:
+    from app.core.auth import get_current_actor
     from app.services.llm_service import redact_credentials
 
     validate_ns(namespace)
+    eff_tenant = _resolve_tenant(namespace=namespace, tenant_id=tenant_id)
+    if user_id is None:
+        _, user_id = get_current_actor()
     if tier not in TIERS:
         raise ValueError(f"invalid tier: {tier!r}")
     if not content or not isinstance(content, str) or not content.strip():
@@ -133,11 +198,13 @@ def add_memory(
             conn.execute(
                 """
                 INSERT INTO memories
-                    (id, namespace, tier, content, provenance, confidence, source_turn_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mem_id,
+                    eff_tenant,
+                    user_id,
                     namespace,
                     tier,
                     redact_credentials(content.strip()),
@@ -152,7 +219,12 @@ def add_memory(
 
 
 @retry_on_locked()
-def search_memories(namespaces: List[str], query: str = "", limit: int = 5) -> List[Dict[str, Any]]:
+def search_memories(
+    namespaces: List[str],
+    query: str = "",
+    limit: int = 5,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """Recall within an explicit namespace list — callers pass readable_namespaces().
 
     Semantic memories outrank episodic ones at equal keyword score: a distilled
@@ -160,51 +232,68 @@ def search_memories(namespaces: List[str], query: str = "", limit: int = 5) -> L
     """
     if not namespaces:
         return []
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     for ns in namespaces:
         validate_ns(ns)
+        _resolve_tenant(namespace=ns, tenant_id=eff_tenant)
     init_db()
     terms = keywords(query) if query else []
     placeholders = ",".join("?" * len(namespaces))
     conn = get_connection()
+    conn.isolation_level = None
     try:
         if terms:
-            rows = [
+            candidates = [
                 dict(r)
                 for r in conn.execute(
-                    f"SELECT * FROM memories WHERE namespace IN ({placeholders})",
-                    namespaces,
+                    f"""SELECT * FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
+                        ORDER BY created_at DESC LIMIT ?""",
+                    (eff_tenant, *namespaces, _MAX_SEARCH_CANDIDATES),
                 ).fetchall()
             ]
-            def score(row: Dict[str, Any]) -> tuple:
-                blob = row["content"].lower()
-                return (sum(1 for t in terms if t in blob), row["tier"] == "semantic")
-            rows = [r for r in rows if score(r)[0] > 0]
-            rows.sort(key=score, reverse=True)
+            term_patterns = [re.compile(rf"\b{re.escape(t)}\b", re.I) for t in terms]
+            scored = []
+            for r in candidates:
+                blob = r["content"]
+                hits = sum(1 for pat in term_patterns if pat.search(blob))
+                if hits > 0:
+                    scored.append(((hits, r["tier"] == "semantic"), r))
+            scored.sort(key=lambda item: item[0], reverse=True)
+            rows = [r for _, r in scored[:limit]]
         else:
             rows = [
                 dict(r)
                 for r in conn.execute(
-                    f"""SELECT * FROM memories WHERE namespace IN ({placeholders})
+                    f"""SELECT * FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
                         ORDER BY created_at DESC LIMIT ?""",
-                    (*namespaces, limit),
+                    (eff_tenant, *namespaces, limit),
                 ).fetchall()
             ]
-        rows = rows[:limit]
 
-        if rows:  # recall is itself the usage signal the decay/promotion logic reads
+        # Only genuine keyword matches count as usage signals; empty/stopword queries must not
+        # inflate hit_count or trigger episodic -> semantic promotions.
+        if rows and terms:
             row_ids = [r["id"] for r in rows]
             id_placeholders = ",".join("?" * len(row_ids))
-            with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
                 conn.executemany(
-                    "UPDATE memories SET hit_count = hit_count + 1, last_used_at = datetime('now') WHERE id = ?",
-                    [(rid,) for rid in row_ids],
+                    "UPDATE memories SET hit_count = hit_count + 1, last_used_at = datetime('now') "
+                    "WHERE id = ? AND tenant_id = ?",
+                    [(rid, eff_tenant) for rid in row_ids],
                 )
                 # Automatic promotion heuristic: episodic -> semantic when hit_count >= 3
-                # Strictly scoped to recalled rows in authorized namespaces
+                # Strictly scoped to recalled rows in authorized tenant & namespaces
                 conn.execute(
-                    f"UPDATE memories SET tier = 'semantic' WHERE tier = 'episodic' AND hit_count >= 3 AND id IN ({id_placeholders})",
-                    row_ids,
+                    f"UPDATE memories SET tier = 'semantic' WHERE tenant_id = ? AND tier = 'episodic' "
+                    f"AND hit_count >= 3 AND id IN ({id_placeholders})",
+                    (eff_tenant, *row_ids),
                 )
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
             for r in rows:
                 r["hit_count"] = r.get("hit_count", 0) + 1
                 if r.get("tier") == "episodic" and r["hit_count"] >= 3:
@@ -214,53 +303,32 @@ def search_memories(namespaces: List[str], query: str = "", limit: int = 5) -> L
         conn.close()
 
 
-@retry_on_locked()
-def promote_on_hit_count(threshold: int = 3, namespace: Optional[str] = None) -> int:
-    """Promotes episodic memories to semantic tier when hit_count >= threshold.
-    Returns the number of memories promoted.
-    """
-    if threshold < 1:
-        raise ValueError(f"threshold must be >= 1, got {threshold}")
-    init_db()
-    conn = get_connection()
-    try:
-        if namespace:
-            validate_ns(namespace)
-            cursor = conn.execute(
-                "UPDATE memories SET tier = 'semantic' WHERE tier = 'episodic' AND hit_count >= ? AND namespace = ?",
-                (threshold, namespace),
-            )
-        else:
-            cursor = conn.execute(
-                "UPDATE memories SET tier = 'semantic' WHERE tier = 'episodic' AND hit_count >= ?",
-                (threshold,),
-            )
-        count = cursor.rowcount
-        conn.commit()
-        return count
-    finally:
-        conn.close()
-
-
-def get_memories(memory_ids: List[str], namespaces: List[str]) -> List[Dict[str, Any]]:
-    """Fetch memories by id, **still restricted to `namespaces`**.
+def get_memories(
+    memory_ids: List[str],
+    namespaces: List[str],
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Fetch memories by id, **still restricted to `namespaces` and `tenant_id`**.
 
     The graph layer reaches memories by traversal rather than by keyword, so it hands
-    back ids. Re-applying the namespace filter here means the isolation rule is enforced
+    back ids. Re-applying the namespace + tenant filter here means the isolation rule is enforced
     on the way out too, and a bug in traversal scoping cannot turn into a leak.
     """
     if not memory_ids or not namespaces:
         return []
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     for ns in namespaces:
         validate_ns(ns)
+        _resolve_tenant(namespace=ns, tenant_id=eff_tenant)
     init_db()
     conn = get_connection()
     try:
         rows = conn.execute(
             f"""SELECT * FROM memories
-                WHERE id IN ({','.join('?' * len(memory_ids))})
+                WHERE tenant_id = ?
+                  AND id IN ({','.join('?' * len(memory_ids))})
                   AND namespace IN ({','.join('?' * len(namespaces))})""",
-            (*memory_ids, *namespaces),
+            (eff_tenant, *memory_ids, *namespaces),
         ).fetchall()
     finally:
         conn.close()
@@ -269,30 +337,43 @@ def get_memories(memory_ids: List[str], namespaces: List[str]) -> List[Dict[str,
 
 
 @retry_on_locked()
-def promote_memory(memory_id: str, tier: str = "semantic") -> None:
+def promote_memory(
+    memory_id: str,
+    tier: str = "semantic",
+    tenant_id: Optional[str] = None,
+) -> None:
     """Move a memory up a tier. Repetition is the only thing that triggers this (M9.2)."""
     if tier not in TIERS:
         raise ValueError(f"invalid tier: {tier!r}")
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     init_db()
     conn = get_connection()
     try:
         with conn:
-            conn.execute("UPDATE memories SET tier = ? WHERE id = ?", (tier, memory_id))
+            conn.execute(
+                "UPDATE memories SET tier = ? WHERE id = ? AND tenant_id = ?",
+                (tier, memory_id, eff_tenant),
+            )
     finally:
         conn.close()
 
 
-def list_memories(namespace: str, limit: int = 100) -> List[Dict[str, Any]]:
+def list_memories(
+    namespace: str,
+    limit: int = 100,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """Everything in one namespace, newest first. For the UI's memory inspector."""
     validate_ns(namespace)
+    eff_tenant = _resolve_tenant(namespace=namespace, tenant_id=tenant_id)
     init_db()
     conn = get_connection()
     try:
         return [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM memories WHERE namespace = ? ORDER BY created_at DESC LIMIT ?",
-                (namespace, limit),
+                "SELECT * FROM memories WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
+                (eff_tenant, namespace, limit),
             ).fetchall()
         ]
     finally:
@@ -301,89 +382,165 @@ def list_memories(namespace: str, limit: int = 100) -> List[Dict[str, Any]]:
 
 # --- Threads & turns ---------------------------------------------------------------
 
-@retry_on_locked()
-def create_thread(namespace: str, title: str = "") -> str:
+def create_thread_conn(
+    conn,
+    thread_id: str,
+    namespace: str,
+    title: str,
+    eff_tenant: str,
+    user_id: Optional[str] = None,
+) -> str:
+    """Insert a thread row inside the caller's open write transaction."""
+    from app.services.llm_service import redact_credentials
+
     validate_ns(namespace)
+    safe_title = redact_credentials(title)[:120]
+    conn.execute(
+        "INSERT INTO threads (id, tenant_id, user_id, namespace, title) VALUES (?, ?, ?, ?, ?)",
+        (thread_id, eff_tenant, user_id, namespace, safe_title),
+    )
+    return thread_id
+
+
+@retry_on_locked()
+def create_thread(
+    namespace: str,
+    title: str = "",
+    tenant_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> str:
+    from app.core.auth import get_current_actor
+
+    validate_ns(namespace)
+    eff_tenant = _resolve_tenant(namespace=namespace, tenant_id=tenant_id)
+    if user_id is None:
+        _, user_id = get_current_actor()
     init_db()
     thread_id = new_id()
-    conn = get_connection()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            conn.execute(
-                "INSERT INTO threads (id, namespace, title) VALUES (?, ?, ?)",
-                (thread_id, namespace, title[:120]),
-            )
+        conn.execute("BEGIN IMMEDIATE")
+        create_thread_conn(conn, thread_id, namespace, title, eff_tenant, user_id=user_id)
+        conn.execute("COMMIT")
+    except BaseException:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
     return thread_id
 
 
-def get_thread(thread_id: str) -> Optional[Dict[str, Any]]:
+def get_thread(thread_id: str, tenant_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     init_db()
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM threads WHERE id = ? AND tenant_id = ?",
+            (thread_id, eff_tenant),
+        ).fetchone()
         return dict(row) if row else None
     finally:
         conn.close()
 
 
-def list_threads(namespace: str, limit: int = 50) -> List[Dict[str, Any]]:
+def list_threads(
+    namespace: str,
+    limit: int = 50,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     validate_ns(namespace)
+    eff_tenant = _resolve_tenant(namespace=namespace, tenant_id=tenant_id)
     init_db()
     conn = get_connection()
     try:
         return [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM threads WHERE namespace = ? ORDER BY created_at DESC LIMIT ?",
-                (namespace, limit),
+                "SELECT * FROM threads WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
+                (eff_tenant, namespace, limit),
             ).fetchall()
         ]
     finally:
         conn.close()
 
 
-@retry_on_locked()
-def add_turn(
-    thread_id: str, role: str, content: str, recalled_ids: Optional[List[str]] = None
+def add_turn_conn(
+    conn,
+    thread_id: str,
+    role: str,
+    content: str,
+    recalled_ids: Optional[List[str]] = None,
+    eff_tenant: str = "default",
 ) -> str:
-    """`recalled_ids` is what made this turn's context — the audit trail behind visible recall."""
+    """Insert a turn row inside the caller's open write transaction."""
     from app.services.llm_service import redact_credentials
 
-    init_db()
     turn_id = new_id()
-    conn = get_connection()
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO turns (id, thread_id, role, content, recalled_ids) VALUES (?, ?, ?, ?, ?)",
-                (turn_id, thread_id, role, redact_credentials(content), json.dumps(recalled_ids or [])),
-            )
-    finally:
-        conn.close()
+    owner = conn.execute(
+        "SELECT tenant_id FROM threads WHERE id = ?",
+        (thread_id,),
+    ).fetchone()
+    if owner is not None and owner["tenant_id"] != eff_tenant:
+        raise ValueError(f"unknown thread: {thread_id!r}")
+    conn.execute(
+        "INSERT INTO turns (id, tenant_id, thread_id, role, content, recalled_ids) VALUES (?, ?, ?, ?, ?, ?)",
+        (turn_id, eff_tenant, thread_id, role, redact_credentials(content), json.dumps(recalled_ids or [])),
+    )
     return turn_id
 
 
-def get_turns(thread_id: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+@retry_on_locked()
+def add_turn(
+    thread_id: str,
+    role: str,
+    content: str,
+    recalled_ids: Optional[List[str]] = None,
+    tenant_id: Optional[str] = None,
+) -> str:
+    """`recalled_ids` is what made this turn's context — the audit trail behind visible recall."""
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
+    init_db()
+    conn = get_connection(isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        turn_id = add_turn_conn(conn, thread_id, role, content, recalled_ids=recalled_ids, eff_tenant=eff_tenant)
+        conn.execute("COMMIT")
+        return turn_id
+    except BaseException:
+        safe_rollback(conn)
+        raise
+    finally:
+        conn.close()
+
+
+def get_turns(
+    thread_id: str,
+    limit: Optional[int] = None,
+    tenant_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """Chronological — this is the conversation history fed back to the LLM."""
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     init_db()
     conn = get_connection()
     try:
         if limit is not None:
             total_turns = conn.execute(
-                "SELECT COUNT(*) AS c FROM turns WHERE thread_id = ?", (thread_id,)
+                "SELECT COUNT(*) AS c FROM turns WHERE thread_id = ? AND tenant_id = ?",
+                (thread_id, eff_tenant),
             ).fetchone()["c"]
             offset = max(0, total_turns - limit)
             rows = conn.execute(
-                "SELECT * FROM turns WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?",
-                (thread_id, limit, offset),
+                "SELECT * FROM turns WHERE thread_id = ? AND tenant_id = ? "
+                "ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?",
+                (thread_id, eff_tenant, limit, offset),
             ).fetchall()
             start_num = offset + 1
         else:
             rows = conn.execute(
-                "SELECT * FROM turns WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC",
-                (thread_id,),
+                "SELECT * FROM turns WHERE thread_id = ? AND tenant_id = ? "
+                "ORDER BY created_at ASC, rowid ASC",
+                (thread_id, eff_tenant),
             ).fetchall()
             start_num = 1
     finally:

@@ -2,6 +2,23 @@
 
 from urllib.parse import urlsplit
 
+JUNK_SIGNATURES = (
+    "404", "page not found", "not found", "oops!",
+    "403", "forbidden", "access denied", "just a moment",
+)
+PAGE_CHROME_SIGNATURES = (
+    "this website stores cookies", "these cookies are used to collect information",
+    "company partner investor resources careers", "resources careers contact sign in",
+    "skip to main content", "search docs or ask ai", "investors contact sales log in",
+)
+
+
+def is_valid_corpus_content(text: str, min_len: int = 40) -> bool:
+    clean = " ".join((text or "").lower().split())
+    return len(clean) >= min_len and not any(
+        sig in clean for sig in JUNK_SIGNATURES + PAGE_CHROME_SIGNATURES
+    )
+
 
 def is_grounded_source(creator, source_url) -> bool:
     if creator != "grounded_crawler" or not isinstance(source_url, str):

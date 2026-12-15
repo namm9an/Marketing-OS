@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -33,6 +34,9 @@ GOALS = {
 }
 
 
+log = logging.getLogger(__name__)
+
+
 class CaptureBlocked(RuntimeError):
     """A fixed, credential-free reason code safe to display in command output."""
 
@@ -43,13 +47,15 @@ def _bytes(value):
 
 def _write(path, value):
     data = _bytes(value)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(data)
+    temporary = None
     try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
         os.replace(temporary, path)
     finally:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return hashlib.sha256(data).hexdigest()
 
 
@@ -127,7 +133,10 @@ def validate_recording(bundle, mode, agent, expected_goal=None):
             raise CaptureBlocked("invalid-citation-attribution")
         if mode == "live" and not cited:
             raise CaptureBlocked("missing-public-example-citations")
-    except (KeyError, TypeError, AttributeError, ValueError):
+    except CaptureBlocked:
+        raise
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        log.warning("Recording validation failed (%s) for agent=%s", type(exc).__name__, agent)
         raise CaptureBlocked("invalid-recording-shape") from None
 
 
@@ -146,7 +155,7 @@ def capture_examples(output, mode="live", resume=False):
     scenario = SCENARIO_ID
     if manifest_path.exists():
         try:
-            previous = json.loads(manifest_path.read_text())
+            previous = json.loads(manifest_path.read_text(encoding="utf-8"))
             entries = previous.get("examples", [])
             if not isinstance(entries, list) or any(not isinstance(entry, dict) or entry.get("agent") not in AGENTS for entry in entries):
                 raise CaptureBlocked("invalid-existing-manifest")
@@ -174,7 +183,7 @@ def capture_examples(output, mode="live", resume=False):
                     if existing:
                         if existing.get("path") != filename or hashlib.sha256(path.read_bytes()).hexdigest() != existing.get("sha256"):
                             raise CaptureBlocked("existing-recording-checksum-mismatch")
-                        saved = json.loads(path.read_text())
+                        saved = json.loads(path.read_text(encoding="utf-8"))
                         validate_recording(saved, mode, agent, expected_goal=saved["request"]["goal"])
                         continue
                     if scenario != SCENARIO_ID:
@@ -201,10 +210,12 @@ def capture_examples(output, mode="live", resume=False):
         _write(manifest_path, manifest)
         return manifest
     except CaptureBlocked as error:
+        log.warning("Example capture blocked: %s", error)
         manifest["failure"] = str(error)
         _write(manifest_path, manifest)
         raise
-    except Exception:
+    except Exception as exc:
+        log.error("Example capture failed unexpectedly (%s)", type(exc).__name__)
         manifest["failure"] = "capture-or-storage-failed"
         _write(manifest_path, manifest)
         raise CaptureBlocked("capture-or-storage-failed") from None

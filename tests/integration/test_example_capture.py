@@ -36,16 +36,18 @@ def test_controlled_capture_preserves_actual_saved_response_and_exact_retrieval(
     observed = []
     saved = {}
     original_search = agent_module.search_knowledge_units
-    original_save = workflow_module.save_workflow_result
+    original_save = workflow_module.save_decision
     def search(*args, **kwargs):
         result = original_search(*args, **kwargs)
         observed.append(deepcopy(result))
         return result
-    def save(decision_id, kind, result):
-        saved[decision_id] = deepcopy(result)
-        return original_save(decision_id, kind, result)
+    def save(*args, **kwargs):
+        decision_id = kwargs.get("decision_id") or args[0]
+        if kwargs.get("result") is not None:
+            saved[decision_id] = deepcopy(kwargs["result"])
+        return original_save(*args, **kwargs)
     monkeypatch.setattr(agent_module, "search_knowledge_units", search)
-    monkeypatch.setattr(workflow_module, "save_workflow_result", save)
+    monkeypatch.setattr(workflow_module, "save_decision", save)
     original_db = settings.DB_PATH
     result = capture_examples(tmp_path, mode="controlled")
     assert settings.DB_PATH == original_db
@@ -113,18 +115,18 @@ def test_modified_recording_fails_closed_before_recapture(tmp_path, monkeypatch)
 
 
 def test_controlled_upstream_can_exercise_live_contract_without_real_provider_contact(tmp_path, monkeypatch):
-    import urllib.request
+    import httpx
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "synthetic-test-key-not-a-real-credential")
     requests = []
-    def upstream(request, timeout):
-        requests.append(request)
-        prompt = json.loads(request.data)["contents"][0]["parts"][0]["text"]
+    def upstream(url, payload, *, headers=None, timeout=30.0, **kwargs):
+        requests.append((url, payload))
+        prompt = payload["contents"][0]["parts"][0]["text"]
         ids = re.findall(r"\[id:\s*([^\]]+)\]", prompt)
         body = {"selected_option": "Controlled upstream strategy", "statement": "A synthetic provider contract result.",
                 "rationale": "Controlled evidence reference.", "risks": "Controlled test risk", "confidence": "Medium", "evidence_ids": ids[:1]}
-        return io.BytesIO(json.dumps({"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(body)}]}}],
-                                     "modelVersion": "controlled-test-version", "usageMetadata": {"totalTokenCount": 100}}).encode())
-    monkeypatch.setattr(urllib.request, "urlopen", upstream)
+        return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(body)}]}}],
+                                         "modelVersion": "controlled-test-version", "usageMetadata": {"totalTokenCount": 100}})
+    monkeypatch.setattr("app.services.llm_service.post_json", upstream)
     manifest = capture_examples(tmp_path, mode="live")
     assert manifest["status"] == "ready" and len(requests) == 5
     for entry in manifest["examples"]:

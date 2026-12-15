@@ -86,7 +86,7 @@ class TestDigestGraph(unittest.TestCase):
             self.assertNotIn(settings.TARGET_ORGANIZATION, c["organization"])
             self.assertTrue(c["source_url"])
 
-    def test_digest_worker_exception_resilience(self):
+    def test_digest_worker_exception_propagates_loudly(self):
         import unittest.mock
         import app.graph.digest as digest_mod
 
@@ -98,12 +98,8 @@ class TestDigestGraph(unittest.TestCase):
             return orig_run(agent_type, *args, **kwargs)
 
         with unittest.mock.patch("app.graph.digest.run_agent", side_effect=fail_branding):
-            out = run_digest()
-            self.assertTrue(out["success"])
-            self.assertEqual(len(out["agent_briefs"]), len(ACTIVE_AGENTS))
-            branding_brief = next(b for b in out["agent_briefs"] if b["agent"] == "branding")
-            self.assertEqual(branding_brief["confidence"], "Low")
-            self.assertIn("Fallback", branding_brief["headline"])
+            with self.assertRaises(RuntimeError):
+                run_digest()
 
 
 class TestNetworkMap(unittest.TestCase):

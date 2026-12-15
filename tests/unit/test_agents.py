@@ -10,8 +10,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from app.agents.branding_agent import BrandingAgentNode
-from app.agents.pr_agent import PRAgentNode
+from app.agents.base import run_agent
 from app.core.primitives import new_id
 from app.core.schemas import AgentResponseSchema
 from app.db.database import save_knowledge_unit, search_knowledge_units
@@ -29,8 +28,7 @@ class TestGovernanceGate(unittest.TestCase):
 
 class TestAgentNodes(unittest.TestCase):
     def test_branding_agent_node_execution(self):
-        node = BrandingAgentNode()
-        res = node.process("Position a B200 GPU cluster against Nebius")
+        res = run_agent("branding", "Position a B200 GPU cluster against Nebius")
         self.assertIn("selected_option", res)
         self.assertIn("statement", res)
         self.assertIn("rationale", res)
@@ -40,8 +38,7 @@ class TestAgentNodes(unittest.TestCase):
         self.assertIsNotNone(validated.selected_option)
 
     def test_pr_agent_node_execution(self):
-        node = PRAgentNode()
-        res = node.process("Formulate PR campaign for Yotta Shakti Cloud competition")
+        res = run_agent("pr", "Formulate PR campaign for Yotta Shakti Cloud competition")
         self.assertIn("selected_option", res)
         self.assertIn("statement", res)
         # Validate Pydantic Schema
@@ -88,7 +85,7 @@ class TestCorpusBoundary(unittest.TestCase):
 
     def test_running_an_agent_does_not_write_to_the_grounded_corpus(self):
         before = len(search_knowledge_units(limit=10_000))
-        BrandingAgentNode().process("Position the B200 fleet against CoreWeave")
+        run_agent("branding", "Position the B200 fleet against CoreWeave")
         self.assertEqual(len(search_knowledge_units(limit=10_000)), before)
 
     def test_sourced_only_retrieval_excludes_agent_written_rows(self):

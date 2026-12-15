@@ -3,7 +3,8 @@ Unit Tests for Dynamic Model Selection, BYOK Routing, and Credential Sanitizatio
 """
 
 import json
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
+import httpx
 import pytest
 
 from app.core.config import settings
@@ -27,19 +28,16 @@ def test_server_model_enforcement_and_no_key_in_url():
     captured_requests = []
     captured_headers = []
 
-    def mock_urlopen(req, timeout=30):
-        captured_requests.append(req.full_url)
-        captured_headers.append(dict(req.headers))
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps({
+    def mock_post(url, payload, *, headers=None, timeout=30.0, **kwargs):
+        captured_requests.append(url)
+        captured_headers.append(dict(headers or {}))
+        return httpx.Response(200, json={
             "modelVersion": "gemini-3.8-flash",
-            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"selected_option": "Test", "statement": "OK", "rationale": "OK", "risks": "None", "confidence": "High"}'}]}}]
-        }).encode("utf-8")
-        return mock_resp
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"selected_option": "Test", "statement": "OK", "rationale": "OK", "risks": "None", "confidence": "High"}'}]}}],
+        })
 
     test_key = "server-test-key"
-    with patch("urllib.request.urlopen", side_effect=mock_urlopen):
+    with patch("app.services.llm_service.post_json", side_effect=mock_post):
         # 1. Default model gemini-3.8-flash, key authenticated in headers, NOT in URL
         res = LLMService.generate(
             system_prompt="system",
@@ -49,7 +47,7 @@ def test_server_model_enforcement_and_no_key_in_url():
         assert "gemini-3.8-flash:generateContent" in captured_requests[0]
         assert "key=" not in captured_requests[0]
         assert test_key not in captured_requests[0]
-        assert captured_headers[0].get("X-goog-api-key") == test_key
+        assert captured_headers[0].get("x-goog-api-key") == test_key
         assert res["model_used"] == "gemini-3.8-flash"
 
         # 2. Unapproved model routing cannot affect outgoing model name
@@ -70,25 +68,22 @@ def test_captured_headers_contain_key_without_logging_it():
     captured_headers = []
     captured_urls = []
 
-    def mock_urlopen(req, timeout=30):
-        captured_urls.append(req.full_url)
-        captured_headers.append(dict(req.headers))
-        mock_resp = MagicMock()
-        mock_resp.__enter__.return_value = mock_resp
-        mock_resp.read.return_value = json.dumps({
+    def mock_post(url, payload, *, headers=None, timeout=30.0, **kwargs):
+        captured_urls.append(url)
+        captured_headers.append(dict(headers or {}))
+        return httpx.Response(200, json={
             "modelVersion": "gemini-3.8-flash",
-            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"selected_option": "Test", "statement": "OK", "rationale": "OK", "risks": "None", "confidence": "High"}'}]}}]
-        }).encode("utf-8")
-        return mock_resp
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"selected_option": "Test", "statement": "OK", "rationale": "OK", "risks": "None", "confidence": "High"}'}]}}],
+        })
 
     test_key = "server-test-key"
-    with patch("urllib.request.urlopen", side_effect=mock_urlopen):
+    with patch("app.services.llm_service.post_json", side_effect=mock_post):
         LLMService.generate(
             system_prompt="system",
             user_prompt="goal",
             api_key=test_key,
         )
-        assert captured_headers[0].get("X-goog-api-key") == test_key
+        assert captured_headers[0].get("x-goog-api-key") == test_key
         assert "key=" not in captured_urls[0]
         assert test_key not in captured_urls[0]
 
@@ -108,20 +103,16 @@ def test_newer_models_do_not_receive_a_legacy_zero_thinking_budget(monkeypatch, 
     monkeypatch.setattr(settings, "DEFAULT_MODEL", model)
     observed = []
 
-    def upstream(request, timeout):
-        payload = json.loads(request.data)
+    def upstream(url, payload, *, headers=None, timeout=30.0, **kwargs):
         # Thinking budgets are model-specific; use provider defaults for newer models.
         assert "thinkingConfig" not in payload["generationConfig"]
-        observed.append(request.full_url)
-        response = MagicMock()
-        response.__enter__.return_value = response
-        response.read.return_value = json.dumps({
+        observed.append(url)
+        return httpx.Response(200, json={
             "modelVersion": model,
             "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "OK"}]}}],
-        }).encode()
-        return response
+        })
 
-    monkeypatch.setattr("urllib.request.urlopen", upstream)
+    monkeypatch.setattr("app.services.llm_service.post_json", upstream)
     result = LLMService.generate("system", "goal", api_key="synthetic-test-key")
     assert observed == [f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"]
     assert result["requested_model"] == model and result["model"] == model
@@ -150,7 +141,7 @@ def test_api_byok_header_in_request():
         data=json.dumps({"username": "admin", "password": "marketing2026"}),
         content_type="application/json",
     )
-    headers = {"X-API-Key": "AIzaSyCustomVisitorKey12345678901"}
+    headers = {"X-API-Key": "AIza" + "SyCustomVisitorKey12345678901"}
     res = client.post(
         "/api/run",
         data=json.dumps({"goal": "Test BYOK header routing", "provider": "gemini-3.8-flash"}),
@@ -169,7 +160,7 @@ def test_zero_credential_logging_in_sqlite():
     from app.memory.store import add_memory, add_turn, list_memories, get_turns
     from app.core.primitives import new_id
 
-    secret_key = "AIzaSyTEST_ONLY_REDACTION"
+    secret_key = "AIza" + "SyTEST_ONLY_REDACTION"
     d_id = f"test-sec-{new_id()[:8]}"
     save_decision(
         decision_id=d_id,

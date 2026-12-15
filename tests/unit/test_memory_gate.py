@@ -76,12 +76,17 @@ class TestPromotionGate(unittest.TestCase):
         self.assertEqual(verdict["category"], "decision")
         self.assertTrue(verdict["admitted"])
 
-    def test_a_correction_phrased_as_a_question_still_counts(self):
-        """Questions are dropped, but 'didn't we say never to do that?' is a correction."""
+    def test_questions_containing_correction_words_are_discarded(self):
+        """Questions ending in '?' ask rather than assert standing corrections."""
         ns = store.agent_ns("branding")
-        self.assertTrue(
-            gate.admit(ns, "user", "don't we already avoid the price-war framing?")["admitted"]
-        )
+        for question in (
+            "don't we already avoid the price-war framing?",
+            "Should we never frame this as a price war?",
+            "Why did they stop offering H100?",
+            "Can we avoid GPU discounting?",
+        ):
+            self.assertFalse(gate.admit(ns, "user", question)["admitted"], question)
+        self.assertEqual(store.list_memories(ns), [])
 
     # --- repetition -> semantic ---
 
@@ -210,53 +215,6 @@ class TestPromotionGate(unittest.TestCase):
         row_final = next(m for m in store.list_memories(ns) if m["id"] == mem_id)
         self.assertEqual(row_final["tier"], "semantic")
         self.assertEqual(row_final["hit_count"], 3)
-
-    def test_check_hit_count_promotion_helper(self):
-        """Test gate.check_hit_count_promotion evaluates episodic rows properly."""
-        ns = store.agent_ns("branding")
-        mem_id = store.add_memory(ns, "sovereign enterprise priority", tier="episodic")
-
-        conn = database.get_connection()
-        conn.execute("UPDATE memories SET hit_count = 2 WHERE id = ?", (mem_id,))
-        conn.commit()
-        conn.close()
-
-        # hit_count = 2 < 3 -> should NOT promote
-        promoted = gate.check_hit_count_promotion(mem_id, threshold=3)
-        self.assertFalse(promoted)
-        self.assertEqual(store.list_memories(ns)[0]["tier"], "episodic")
-
-        # hit_count = 3 >= 3 -> should promote
-        conn = database.get_connection()
-        conn.execute("UPDATE memories SET hit_count = 3 WHERE id = ?", (mem_id,))
-        conn.commit()
-        conn.close()
-
-        promoted = gate.check_hit_count_promotion(mem_id, threshold=3)
-        self.assertTrue(promoted)
-        self.assertEqual(store.list_memories(ns)[0]["tier"], "semantic")
-
-    def test_store_promote_on_hit_count_batch(self):
-        """Test store.promote_on_hit_count batch updates all qualifying memories."""
-        ns = store.agent_ns("events")
-        m1 = store.add_memory(ns, "note 1 with low hits", tier="episodic")
-        m2 = store.add_memory(ns, "note 2 with three hits", tier="episodic")
-        m3 = store.add_memory(ns, "note 3 with four hits", tier="episodic")
-
-        conn = database.get_connection()
-        conn.execute("UPDATE memories SET hit_count = 1 WHERE id = ?", (m1,))
-        conn.execute("UPDATE memories SET hit_count = 3 WHERE id = ?", (m2,))
-        conn.execute("UPDATE memories SET hit_count = 4 WHERE id = ?", (m3,))
-        conn.commit()
-        conn.close()
-
-        promoted_count = store.promote_on_hit_count(threshold=3, namespace=ns)
-        self.assertEqual(promoted_count, 2)
-
-        memories = {m["id"]: m for m in store.list_memories(ns)}
-        self.assertEqual(memories[m1]["tier"], "episodic")
-        self.assertEqual(memories[m2]["tier"], "semantic")
-        self.assertEqual(memories[m3]["tier"], "semantic")
 
     def test_admit_validates_namespace_upfront(self):
         """Namespace validation must trigger immediately regardless of role or text."""
