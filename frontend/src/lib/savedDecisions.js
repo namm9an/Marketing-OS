@@ -7,6 +7,7 @@ export function restoreSavedDecision(row) {
     ...snapshot,
     workflow_type: row.workflow_type || 'legacy',
     result_available: Boolean(snapshot),
+    needs_detail: Boolean(row.result_available && !snapshot),
     goalStatement: snapshot?.goalStatement ?? row.goal_statement ?? '',
     timestamp: row.created_at || null,
     positioning: row.workflow_type === 'run' ? snapshot?.positioning ?? null : null,

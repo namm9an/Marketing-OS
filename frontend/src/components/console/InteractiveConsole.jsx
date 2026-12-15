@@ -9,12 +9,12 @@ import ChatPanel from '../ChatPanel';
 import SavedConversation from './SavedConversation';
 import DecisionReview from './DecisionReview';
 import { restoreSavedDecision, newRunRecord } from '../../lib/savedDecisions';
-import { apiJson } from '../../lib/api';
+import { apiJson, csrfHeaders } from '../../lib/api';
 import { AGENTS } from '../../lib/agents';
 import ExecutionDetails from '../ExecutionDetails';
 import { useRequestScope } from '../../lib/useRequestScope';
 import { useMediaQuery } from '../../lib/useMediaQuery';
-import { adaptEvidence } from '../../lib/presentation';
+import { adaptEvidence, safeHttpUrl } from '../../lib/presentation';
 
 // The gradient background pulls in three + @react-three/fiber (~150kB gzipped) for
 // something purely decorative. Lazy so it never sits on the critical path — the app is
@@ -142,7 +142,6 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
   };
   const openSaved = (run) => {
     runRequest.cancel();
-    setLoading(false);
     setError(null);
     setCopied(false);
     setCurrentData(run);
@@ -151,6 +150,27 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
     setGoal(run.goalStatement);
     setActiveTab('workbench');
     if (narrowViewport) closeNavigation();
+    if (!run.needs_detail) {
+      setLoading(false);
+      return;
+    }
+    const pending = runRequest.begin();
+    setLoading(true);
+    apiJson(`/api/decisions/${encodeURIComponent(run.decision.id)}`, { signal: pending.signal })
+      .then((data) => {
+        if (!pending.isCurrent() || !data?.decision) return;
+        const full = restoreSavedDecision(data.decision);
+        setCurrentData(full);
+        setHistory((previous) => previous.map((item) => item.decision.id === full.decision.id ? full : item));
+        const loadedAgent = AGENTS.find(({ id }) => full.decision.reasoning_source?.startsWith(`langgraph:${id}:`));
+        if (full.workflow_type === 'run' && loadedAgent) setSelectedAgent(loadedAgent.id);
+      })
+      .catch((err) => {
+        if (pending.isCurrent() && err.name !== 'AbortError') setError(err.message);
+      })
+      .finally(() => {
+        if (pending.isCurrent()) setLoading(false);
+      });
   };
 
   const handleLogin = async (e) => {
@@ -267,7 +287,8 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
     setError(null);
     try {
       const res = await fetch('/api/export/markdown', { method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(currentData) });
+        headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
+        body: JSON.stringify({ ...currentData, decision_id: currentData.decision?.id }) });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.message || data.error || `Export failed (${res.status})`);
@@ -1001,16 +1022,23 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
                     Every citation below is a stored knowledge unit with its scraped source URL — never model output.
                   </p>
                   <div className="space-y-1 max-h-72 overflow-y-auto print-expand">
-                    {digest.citations.map((c, i) => (
+                    {digest.citations.map((c, i) => {
+                      const href = safeHttpUrl(c.source_url);
+                      return (
                       <div key={i} className="p-2.5 rounded-lg bg-[#F7F5F0]/90 border border-[#E0DACE] flex items-center justify-between gap-3 text-[11px]">
                         <span className="font-medium text-[#1C1917] shrink-0">{c.organization}</span>
                         <span className="font-mono text-[10px] uppercase text-[#44403C] shrink-0">{c.knowledge_class}</span>
-                        <a href={c.source_url} target="_blank" rel="noopener noreferrer"
-                           className="font-mono text-[10px] text-[#44403C] hover:underline truncate text-right flex-1">
-                          {c.source_url}
-                        </a>
+                        {href ? (
+                          <a href={href} target="_blank" rel="noopener noreferrer"
+                             className="font-mono text-[10px] text-[#44403C] hover:underline truncate text-right flex-1">
+                            {href}
+                          </a>
+                        ) : (
+                          <span className="font-mono text-[10px] text-[#78716C] truncate text-right flex-1">Unavailable</span>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

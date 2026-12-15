@@ -39,6 +39,24 @@ describe('persistent result history', () => {
     expect(screen.getByText('Original generated summary')).toBeVisible();
   });
 
+  it('lazy-loads full decision details from /api/decisions/<id> when /api/history returns slim rows', async () => {
+    const slimRow = { id: 'run-1', selected_option: 'Saved strategy title', goal_statement: 'Original goal',
+      workflow_type: 'run', result_available: true, result: null, created_at: '2026-11-15T10:00:00Z' };
+    const fullRow = { ...slimRow, result };
+    const fetchMock = vi.fn(async (url) => {
+      const data = url === '/api/me' ? { authenticated: true, username: 'operator' }
+        : url === '/api/history' ? { success: true, history: [slimRow] }
+        : url === '/api/decisions/run-1' ? { success: true, decision: fullRow }
+        : {};
+      return { ok: true, status: 200, json: async () => data };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<InteractiveConsole />);
+    fireEvent.click(await screen.findByRole('button', { name: /Saved strategy title/ }));
+    expect(await screen.findByText(result.positioning.statement)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith('/api/decisions/run-1', expect.any(Object));
+  });
+
   it('shows an honest unavailable state for a legacy record', async () => {
     installApi([{ id: 'old', selected_option: 'Legacy title', goal_statement: 'Old goal',
       workflow_type: 'legacy', result_available: false, result: null }]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adaptWorkflow, adaptSavedDecision, adaptAgentScene, adaptExecution } from './presentation';
+import { adaptWorkflow, adaptSavedDecision, adaptAgentScene, adaptExecution, safeHttpUrl } from './presentation';
 import { factFixture, mockMetrics, runFixture } from '../test/workflowFixtures';
 
 describe('workflow presentation contracts', () => {
@@ -90,5 +90,14 @@ describe('workflow presentation contracts', () => {
     expect(adaptWorkflow('triage', { answer: 'Partial', views: [null] }).output.views[0].text).toBeNull();
     expect(adaptWorkflow('digest', { executive_summary: 'Partial', agent_briefs: [null] }).input.agents).toEqual([]);
     expect(adaptWorkflow('run', null).raw).toBeNull();
+  });
+
+  it('safeHttpUrl allows only http/https schemes and rejects javascript/data URLs', () => {
+    expect(safeHttpUrl('https://example.com/pricing')).toBe('https://example.com/pricing');
+    expect(safeHttpUrl('http://example.com/docs')).toBe('http://example.com/docs');
+    expect(safeHttpUrl('javascript:alert(1)')).toBeNull();
+    expect(safeHttpUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeHttpUrl('not a url')).toBeNull();
+    expect(safeHttpUrl('')).toBeNull();
   });
 });

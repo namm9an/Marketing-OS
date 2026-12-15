@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiJson } from '../lib/api';
+import { safeHttpUrl } from '../lib/presentation';
 import { useRequestScope } from '../lib/useRequestScope';
 import { AGENTS } from '../lib/agents';
 import ExecutionDetails from './ExecutionDetails';
@@ -84,23 +85,26 @@ function RecallDisclosure({ recall, defaultOpen = false }) {
               <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[#44403C] uppercase tracking-wide mb-1">
                 <Database className="w-3 h-3" /> Grounded facts
               </div>
-              {facts.map((f, i) => (
+              {facts.map((f, i) => {
+                const href = safeHttpUrl(f.source_url);
+                return (
                 <div key={i} className="text-[11px] text-[#44403C] bg-[#FAF9F7] rounded-lg px-2 py-1.5 mb-1">
                   <Pill>{f.organization}</Pill>
                   <div className="mt-1">{f.content}</div>
-                  {f.source_url && (
+                  {href && (
                     <a
-                      href={f.source_url}
+                      href={href}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 mt-1 text-[10px] text-[#44403C] hover:underline break-all"
                     >
                       <Link2 className="w-2.5 h-2.5 shrink-0" />
-                      {f.source_url}
+                      {href}
                     </a>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

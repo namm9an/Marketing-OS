@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { ExternalLink, Circle } from 'lucide-react';
+import { safeHttpUrl } from '../lib/presentation';
 
 /**
  * Interactive competitor link network.
@@ -145,16 +146,21 @@ export default function CompetitorNetwork({ network, onSelect }) {
             ))}
           </div>
           <div className="space-y-2 max-h-80 overflow-y-auto">
-            {active.citations.map((c, i) => (
+            {active.citations.map((c, i) => {
+              const href = safeHttpUrl(c.source_url);
+              return (
               <div key={i} className="p-3 rounded-xl bg-[#F7F5F0]/90 border border-[#E0DACE] space-y-1.5">
                 <p className="text-xs text-[#44403C] leading-relaxed">{c.content}</p>
-                <a href={c.source_url} target="_blank" rel="noopener noreferrer"
-                   className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:underline break-all">
-                  <ExternalLink className="w-3 h-3 shrink-0" />
-                  {c.source_url}
-                </a>
+                {href && (
+                  <a href={href} target="_blank" rel="noopener noreferrer"
+                     className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:underline break-all">
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    {href}
+                  </a>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

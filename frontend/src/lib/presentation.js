@@ -9,11 +9,13 @@ const count = (value) => Number.isInteger(value) ? number(value) : null;
 const clone = (value) => structuredClone(value);
 const ids = new Set(AGENTS.map(({ id }) => id));
 
-function sourceUrl(value) {
+export function safeHttpUrl(value) {
   if (!string(value)) return null;
   try { return ['http:', 'https:'].includes(new URL(value).protocol) ? value : null; }
   catch { return null; }
 }
+
+const sourceUrl = safeHttpUrl;
 
 /** Missing measurements stay unknown. A configured model does not establish live execution. */
 export function adaptExecution(value) {
