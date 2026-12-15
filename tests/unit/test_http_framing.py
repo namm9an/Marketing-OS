@@ -1,5 +1,8 @@
 """Bounded parser checks for the pinned Gunicorn HTTP/1 server, not an edge audit."""
 import pytest
+
+pytest.importorskip("grp", reason="Gunicorn requires the POSIX grp module")
+
 from gunicorn.config import Config
 from gunicorn.http.errors import InvalidHeader, InvalidHeaderName
 from gunicorn.http.message import Request
