@@ -557,7 +557,7 @@ def get_turns(
 if __name__ == "__main__":
     # ponytail self-check: the isolation rule holds, including the pr ⊂ product_marketing trap.
     # Runs against a throwaway DB — memories are user-facing, so a self-check must not seed
-    # the real one. Full coverage lives in tests/unit/test_memory_store.py.
+    # the real one. Full coverage lives in tests/test_memory_store.py.
     import tempfile
     from pathlib import Path
     from app.core.config import settings

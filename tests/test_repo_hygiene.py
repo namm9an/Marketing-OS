@@ -8,7 +8,7 @@ from app.core.config import DEFAULT_DB_PATH, settings
 from app.memory import store
 from app.services.llm_service import redact_credentials
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def test_redact_credentials_covers_modern_key_formats_and_runtime_secrets(monkeypatch):

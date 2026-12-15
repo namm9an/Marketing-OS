@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.db.bootstrap import bootstrap
 from app.db.database import get_connection, reset_db_state
 
-ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 def test_importing_config_and_main_has_zero_filesystem_or_db_side_effects(tmp_path):

@@ -304,7 +304,7 @@ def test_pooled_httpx_post_json_respects_deadline():
 
 
 def test_gunicorn_config_is_multi_worker_gthread():
-    conf_path = Path(__file__).resolve().parents[2] / "gunicorn.conf.py"
+    conf_path = Path(__file__).resolve().parents[1] / "gunicorn.conf.py"
     spec = importlib.util.spec_from_file_location("assay_gunicorn_conf", conf_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

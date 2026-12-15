@@ -55,7 +55,7 @@ jobs:
         env:
           GEMINI_API_KEY: ""
           ENVIRONMENT: test
-        run: python -m pytest -q tests/unit tests/integration
+        run: python -m pytest -q tests
 
       - name: Bootstrap temp DB & verify retrieval eval gate
         env:
