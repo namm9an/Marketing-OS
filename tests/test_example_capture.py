@@ -182,3 +182,45 @@ def test_duplicate_manifest_specialists_never_become_public_ready(tmp_path, monk
     monkeypatch.setattr(LLMService, "generate", lambda *a, **k: pytest.fail("Invalid manifests must not trigger generation"))
     with pytest.raises(CaptureBlocked, match="duplicate-existing-specialist"):
         capture_examples(tmp_path, mode="controlled", resume=True)
+
+
+import json
+import sqlite3
+from unittest.mock import patch
+import pytest
+from app.agents import base as base_mod
+from app.core import rate_limiter as rl_mod, security as sec_mod
+from app.core.config import settings
+from app.core.evidence_capture import capture_retrievals
+from app.core.exceptions import PersistenceError
+from app.core.governance import evaluate_governance
+from app.core.rate_limiter import RateLimiter
+from app.db import database
+from app.eval.agent_eval import FrontierAgentEvaluator
+from app.eval.graders import CodeGrader
+from app.eval.scenarios import GOVERNANCE_SCENARIOS
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+from app.recordings import capture
+
+
+def test_capture_write_cleans_temp_file_on_error_and_agent_eval_restores_db_path(tmp_path):
+    target = tmp_path / "out.json"
+    with patch("app.recordings.capture.NamedTemporaryFile") as mock_tmp:
+        stream = mock_tmp.return_value.__enter__.return_value
+        tmp_file = tmp_path / "orphan.tmp"
+        tmp_file.write_text("partial", encoding="utf-8")
+        stream.name = str(tmp_file)
+        stream.write.side_effect = OSError("disk error")
+        with pytest.raises(OSError, match="disk error"):
+            capture._write(target, {"a": 1})
+    assert not tmp_file.exists()
+
+    orig_path = settings.DB_PATH
+    ev = FrontierAgentEvaluator(k_trials=1)
+    with patch("app.eval.agent_eval.database.init_db", side_effect=RuntimeError("init boom")):
+        with pytest.raises(RuntimeError, match="init boom"):
+            ev.run_suite()
+    assert settings.DB_PATH == orig_path
+    database.reset_db_state()

@@ -75,3 +75,40 @@ def test_forwarded_header_mode_requires_explicit_trusted_proxy_configuration():
         TRUSTED_PROXIES=["127.0.0.1"],
     )
     assert settings.TRUSTED_PROXIES == ["127.0.0.1"]
+
+
+import sqlite3
+import time
+from unittest.mock import patch
+import httpx
+import pytest
+from app.core.auth import create_tenant, create_user
+from app.core.config import Settings, settings
+from app.core.rate_limiter import RateLimiter, rate_limiter
+from app.core.security import login_rate_limiter, session_store
+from app.db import database
+from app.main import TrustedProxyFix, app
+from app.services.llm_service import LLMService
+
+
+def test_trusted_proxy_fix_does_not_trust_x_forwarded_host():
+    captured = {}
+
+    def inner_wsgi(environ, start_response):
+        captured["HTTP_HOST"] = environ.get("HTTP_HOST")
+        captured["REMOTE_ADDR"] = environ.get("REMOTE_ADDR")
+        start_response("200 OK", [])
+        return [b"ok"]
+
+    wrapped = TrustedProxyFix(inner_wsgi, trusted_proxies=["127.0.0.1"], num_proxies=1)
+    environ = {
+        "REMOTE_ADDR": "127.0.0.1",
+        "HTTP_HOST": "real.assay.internal",
+        "HTTP_X_FORWARDED_HOST": "evil.attacker.test",
+        "HTTP_X_FORWARDED_FOR": "203.0.113.9",
+        "HTTP_X_FORWARDED_PROTO": "https",
+        "wsgi.url_scheme": "http",
+    }
+    wrapped(environ, lambda status, headers: None)
+    assert captured["HTTP_HOST"] == "real.assay.internal"
+    assert captured["REMOTE_ADDR"] == "203.0.113.9"

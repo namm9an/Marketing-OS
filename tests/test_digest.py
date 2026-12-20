@@ -152,3 +152,70 @@ class TestNetworkMap(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+from unittest.mock import patch
+import pytest
+from app.agents.base import _strip_code_fence, run_agent
+from app.core.grounding_verifier import verify_grounding
+from app.core.primitives import new_id
+from app.db.database import init_db, save_knowledge_unit
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+
+
+def test_digest_balance_facts_round_robin_and_includes_ids():
+    facts = [
+        {
+            "id": f"starter:alpha_{i}",
+            "organization": "AlphaCloud",
+            "knowledge_class": "pricing",
+            "source_url": "https://alpha.example",
+            "content": f"AlphaCloud fact {i}",
+        }
+        for i in range(45)
+    ] + [
+        {
+            "id": f"starter:zeta_{i}",
+            "organization": "ZetaCloud",
+            "knowledge_class": "pricing",
+            "source_url": "https://zeta.example",
+            "content": f"ZetaCloud fact {i}",
+        }
+        for i in range(5)
+    ]
+    balanced = digest._balance_facts(facts, limit=40)
+    assert len(balanced) == 40
+    orgs = {f["organization"] for f in balanced}
+    assert orgs == {"AlphaCloud", "ZetaCloud"}
+    assert sum(1 for f in balanced if f["organization"] == "ZetaCloud") == 5
+
+    block = digest._facts_block(facts, limit=40)
+    assert "[id: starter:alpha_0]" in block
+    assert "[id: starter:zeta_0]" in block
+
+
+def test_run_digest_queries_competitor_facts_once():
+    init_db()
+    save_knowledge_unit(
+        id_str="starter:digest_once_1",
+        k_class="pricing",
+        confidence="high",
+        content="Nebius lists H100 at $2.00/hr.",
+        organization="Nebius",
+        source_url="https://nebius.com/pricing",
+        enriched_by="grounded_crawler",
+    )
+    real_fn = digest.get_competitor_facts
+    calls = []
+
+    def counting_get(*args, **kwargs):
+        calls.append(1)
+        return real_fn(*args, **kwargs)
+
+    with patch("app.graph.digest.get_competitor_facts", side_effect=counting_get):
+        out = digest.run_digest()
+    assert out["success"] is True
+    assert len(calls) == 1

@@ -1,16 +1,25 @@
-"""Unit tests for Phase 1 CI/CD, container hardening, and import-time bootstrap isolation."""
+"""Container, CI/CD workflow, DB bootstrap, import isolation, and health/readiness probe tests."""
 
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-
 import yaml
-
 from app.core.config import settings
 from app.db.bootstrap import bootstrap
 from app.db.database import get_connection, reset_db_state
+from app.core.config import DEFAULT_DB_PATH, settings
+from app.memory import store
+from app.services.llm_service import redact_credentials
+import hashlib
+import sqlite3
+from unittest.mock import patch
+import pytest
+from app.core.rate_limiter import RateLimiter
+from app.core.security import LoginRateLimiter, SessionStore, login_rate_limiter, session_store
+from app.main import app
+
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -131,3 +140,75 @@ def test_compose_render_and_workflows_yaml_contracts():
     ssh_step = deploy_job["steps"][0]
     assert "VPS_SSH_FINGERPRINT" in ssh_step["with"]["fingerprint"]
     assert "PREV_IMAGE" in ssh_step["with"]["script"]
+
+
+def test_dockerignore_and_dockerfile_hygiene():
+    active_rules = {
+        line.strip()
+        for line in (ROOT_DIR / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    for required in ("*.db", "**/*.db", ".env", "**/.env", "tests/", "frontend/tests/"):
+        assert required in active_rules
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*COPY\s+\S*tests\b", dockerfile, re.MULTILINE)
+
+
+def test_pytest_collection_and_runtime_db_paths_are_isolated():
+    assert settings.DB_PATH.resolve() != DEFAULT_DB_PATH.resolve()
+    env_db = os.environ.get("DB_PATH")
+    assert env_db is not None
+    assert Path(env_db).resolve() != DEFAULT_DB_PATH.resolve()
+
+
+def test_healthz_is_always_200_without_database(tmp_path, monkeypatch):
+    missing_db = tmp_path / "does_not_exist.db"
+    monkeypatch.setattr(settings, "DB_PATH", missing_db)
+    client = app.test_client()
+    res = client.get("/healthz")
+    assert res.status_code == 200
+    assert res.get_json()["status"] == "alive"
+    assert res.headers.get("Cache-Control") == "no-store"
+    assert not missing_db.exists()
+
+
+def test_readyz_and_api_health_return_503_when_db_missing_or_broken(tmp_path, monkeypatch):
+    client = app.test_client()
+
+    # Healthy baseline
+    r_ready_ok = client.get("/readyz")
+    r_api_ok = client.get("/api/health")
+    assert r_ready_ok.status_code == 200
+    assert r_api_ok.status_code == 200
+    assert r_ready_ok.headers.get("Cache-Control") == "no-store"
+    assert "no-store" in r_api_ok.headers.get("Cache-Control", "")
+
+    # Missing DB file -> 503 without auto-creating a blank file (even if forged cookie hits /api/me)
+    missing_db = tmp_path / "missing.db"
+    monkeypatch.setattr(settings, "DB_PATH", missing_db)
+    client.set_cookie("auth_session", "forged-pre-bootstrap-token")
+    assert client.get("/api/me").status_code == 503
+    assert not missing_db.exists()
+
+    r_ready = client.get("/readyz")
+    r_api = client.get("/api/health")
+    assert r_ready.status_code == 503
+    assert r_ready.get_json()["database"] == "unavailable"
+    assert r_api.status_code == 503
+    assert r_api.get_json()["status"] == "degraded"
+    assert r_api.get_json()["database"] == "unavailable"
+    assert not missing_db.exists()
+
+    # Empty uninitialized SQLite file (missing core tables) -> 503 and stays 0 bytes (read-only probe)
+    empty_db = tmp_path / "empty.db"
+    empty_db.write_bytes(b"")
+    monkeypatch.setattr(settings, "DB_PATH", empty_db)
+    assert client.get("/readyz").status_code == 503
+    assert client.get("/api/health").status_code == 503
+    assert empty_db.stat().st_size == 0
+
+    # Exception in sqlite3.connect -> 503 with zero raw exception string leaked
+    with patch("app.main.sqlite3.connect", side_effect=sqlite3.OperationalError("secret_internal_db_path_leak")):
+        r_err = client.get("/api/health")
+        assert r_err.status_code == 503
+        assert "secret_internal_db_path_leak" not in r_err.get_data(as_text=True)

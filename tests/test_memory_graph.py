@@ -234,3 +234,144 @@ class TestMemoryGraph(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+import sqlite3
+from unittest.mock import patch
+import pytest
+from app.agents import base as base_mod
+from app.core import rate_limiter as rl_mod, security as sec_mod
+from app.core.config import settings
+from app.core.evidence_capture import capture_retrievals
+from app.core.exceptions import PersistenceError
+from app.core.governance import evaluate_governance
+from app.core.rate_limiter import RateLimiter
+from app.db import database
+from app.eval.agent_eval import FrontierAgentEvaluator
+from app.eval.graders import CodeGrader
+from app.eval.scenarios import GOVERNANCE_SCENARIOS
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+from app.recordings import capture
+import time
+from unittest.mock import patch, MagicMock
+from app.core.rate_limiter import rate_limiter, RateLimiter
+from app.core.security import session_store, login_rate_limiter, validate_prompt
+from app.db.database import get_all_decisions, get_connection
+from app.memory import store
+from app.memory.graph import rebuild_corpus_graph
+from app.graph.chat import _history_block
+from app.main import app
+
+
+def test_graph_expanded_skus_provenance_aggregation_scoped_rates_and_deduped_links():
+    database.init_db()
+    found = graph.extract_entities("Cluster offers GB200, GB300, GH200, L40, L4, and RTX 4090.")
+    assert {"GB200", "GB300", "GH200", "L40", "L4", "RTX 4090"} <= set(found)
+
+    # Clear any prior seeded corpus rows in this test DB to isolate edge aggregation & dedupe
+    conn_clean = database.get_connection()
+    try:
+        with conn_clean:
+            conn_clean.execute("DELETE FROM knowledge_units")
+            conn_clean.execute("DELETE FROM edges")
+    finally:
+        conn_clean.close()
+
+    # Multi-fact aggregation for Nebius H100 + multi-SKU rate attribution + ambiguous multi-SKU
+    database.save_knowledge_unit(
+        id_str="nb-1",
+        k_class="pricing",
+        confidence="high",
+        content="Nebius H100 $2.00/hr; B200 $4.50/hr",
+        organization="Nebius",
+        source_url="https://nebius.com/p1",
+        enriched_by="grounded_crawler",
+    )
+    database.save_knowledge_unit(
+        id_str="nb-2",
+        k_class="pricing",
+        confidence="high",
+        content="Nebius H100 reserved $1.75/hr",
+        organization="Nebius",
+        source_url="https://nebius.com/p2",
+        enriched_by="grounded_crawler",
+    )
+    database.save_knowledge_unit(
+        id_str="ambig-1",
+        k_class="pricing",
+        confidence="high",
+        content="CoreWeave H100 and A100 nodes start at $2.25/hr",
+        organization="CoreWeave",
+        source_url="https://coreweave.com/p",
+        enriched_by="grounded_crawler",
+    )
+    database.save_knowledge_unit(
+        id_str="rp-1",
+        k_class="hardware",
+        confidence="high",
+        content="RunPod operates H100 clusters.",
+        organization="RunPod",
+        source_url="https://runpod.io/hw",
+        enriched_by="grounded_crawler",
+    )
+    database.save_knowledge_unit(
+        id_str="rp-2",
+        k_class="pricing",
+        confidence="high",
+        content="RunPod H100 $1.99/hr",
+        organization="RunPod",
+        source_url="https://runpod.io/p",
+        enriched_by="grounded_crawler",
+    )
+    graph.rebuild_corpus_graph()
+
+    conn = database.get_connection()
+    try:
+        nb_h100 = conn.execute(
+            "SELECT provenance FROM edges WHERE src='Nebius' AND dst='H100' AND rel='prices'"
+        ).fetchone()
+        nb_b200 = conn.execute(
+            "SELECT provenance FROM edges WHERE src='Nebius' AND dst='B200' AND rel='prices'"
+        ).fetchone()
+        cw_h100 = conn.execute(
+            "SELECT provenance FROM edges WHERE src='CoreWeave' AND dst='H100' AND rel='prices'"
+        ).fetchone()
+        cw_a100 = conn.execute(
+            "SELECT provenance FROM edges WHERE src='CoreWeave' AND dst='A100' AND rel='prices'"
+        ).fetchone()
+    finally:
+        conn.close()
+
+    p_h100 = json.loads(nb_h100["provenance"])
+    assert set(p_h100["source_fact_ids"]) == {"nb-1", "nb-2"}
+    assert p_h100["fact_count"] == 2
+    assert "$2.00/hr" in p_h100["rates"] and "$1.75/hr" in p_h100["rates"]
+
+    p_b200 = json.loads(nb_b200["provenance"])
+    assert p_b200["amount"] == "$4.50/hr"
+    assert "$2.00/hr" not in p_b200["rates"]
+
+    assert json.loads(cw_h100["provenance"])["amount"] is None
+    assert json.loads(cw_a100["provenance"])["amount"] is None
+
+    links = graph.shared_sku_links()
+    pairs = [(l["source"], l["target"]) for l in links]
+    assert pairs.count(("Nebius", "RunPod")) == 1
+    nb_rp = next(l for l in links if (l["source"], l["target"]) == ("Nebius", "RunPod"))
+    assert nb_rp["shared"] == ["H100"]
+
+
+def test_sqlite_rebuild_corpus_graph_recovers_without_half_applied_rebuild():
+    # Calling rebuild_corpus_graph executes safely within an atomic transaction
+    count = rebuild_corpus_graph()
+    assert count > 0
+
+    conn = get_connection()
+    try:
+        edges = conn.execute("SELECT COUNT(*) AS c FROM edges WHERE namespace = 'corpus:global'").fetchone()["c"]
+        assert edges == count
+    finally:
+        conn.close()

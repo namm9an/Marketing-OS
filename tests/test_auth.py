@@ -1,13 +1,8 @@
-"""Unit & integration tests for Phase 2 Milestone M2.2 (Items 022-025):
-tenants/users salted password hashing & RBAC, maker-checker separation,
-tenant_id table & memory/graph namespace isolation, and dynamic TARGET_ORGANIZATION.
-"""
+"""Multi-tenancy, RBAC, password hashing, maker-checker, session store, and login lockout tests."""
 
 import sqlite3
 from unittest.mock import patch
-
 import pytest
-
 from app.agents.base import AGENT_REGISTRY
 from app.core.auth import (
     create_tenant,
@@ -28,6 +23,17 @@ from app.graph import triage as triage_mod
 from app.main import app
 from app.memory import graph as mem_graph
 from app.memory import store
+import hashlib
+from app.core.rate_limiter import RateLimiter
+from app.core.security import LoginRateLimiter, SessionStore, login_rate_limiter, session_store
+import json
+import time
+from unittest.mock import patch, MagicMock
+from app.core.rate_limiter import rate_limiter, RateLimiter
+from app.core.security import session_store, login_rate_limiter, validate_prompt
+from app.db.database import get_all_decisions, get_connection
+from app.memory.graph import rebuild_corpus_graph
+from app.graph.chat import _history_block
 
 
 def _login(client, username, password, tenant=None):
@@ -35,9 +41,6 @@ def _login(client, username, password, tenant=None):
     if tenant is not None:
         payload["tenant"] = tenant
     return client.post("/api/login", json=payload)
-
-
-# --- Item 022: Tenants, Users, Salted Hashing & RBAC ----------------------------------
 
 
 def test_salted_password_hashing_and_rbac_enforcement(monkeypatch):
@@ -99,9 +102,6 @@ def test_salted_password_hashing_and_rbac_enforcement(monkeypatch):
     assert rev.get_json()["decision"]["reviewed_by"] == "carol_cmo"
 
 
-# --- Item 023: Maker-Checker Separation & PersistenceError ----------------------------
-
-
 def test_maker_checker_blocks_self_review_for_all_roles_and_handles_db_error():
     create_user("admin_maker", "AdminMaker!2026", role="admin")
     create_user("cmo_maker", "CmoMaker!2026", role="cmo_reviewer")
@@ -128,9 +128,6 @@ def test_maker_checker_blocks_self_review_for_all_roles_and_handles_db_error():
     with patch("app.db.database.get_connection", side_effect=sqlite3.OperationalError("disk full")):
         r_err = c_admin.post(f"/api/decisions/{did_cmo}/review", json={"status": "approved", "reason": "ok"})
         assert r_err.status_code == 503
-
-
-# --- Item 024: Multi-Tenant Table, Memory & Graph Isolation ---------------------------
 
 
 def test_strict_multi_tenant_isolation_across_decisions_threads_memories_graph_and_ku():
@@ -192,9 +189,6 @@ def test_strict_multi_tenant_isolation_across_decisions_threads_memories_graph_a
     globex_hits = [r["id"] for r in search_knowledge_units("discount floor", tenant_id="globex")]
     assert "ku-acme-private-1" in acme_hits
     assert "ku-acme-private-1" not in globex_hits
-
-
-# --- Item 025: Zero Import-Time TARGET_ORGANIZATION / TARGET_INDUSTRY Freeze ----------
 
 
 def test_dynamic_target_organization_and_industry_rendering(monkeypatch):
@@ -284,3 +278,223 @@ def test_triage_and_digest_tenant_isolation():
     assert c_beta.get("/api/digest/network").get_json()["center_name"] == "Beta AI"
     assert c_alpha.get("/api/digest/network").get_json()["center_name"] == "Alpha Cloud"
 
+
+def test_session_store_hashes_tokens_and_validates_without_begin_immediate():
+    store = SessionStore()
+    raw_token = store.create_session("operator_1")
+    expected_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+    # Raw token is absent; SHA-256 digest is stored
+    conn = sqlite3.connect(str(store.db_path))
+    try:
+        assert conn.execute("SELECT token FROM sessions WHERE token = ?", (raw_token,)).fetchone() is None
+        assert conn.execute("SELECT token FROM sessions WHERE token = ?", (expected_hash,)).fetchone() is not None
+    finally:
+        conn.close()
+
+    # Active session validation must NOT execute BEGIN IMMEDIATE
+    executed_sql = []
+    real_get_conn = store._get_conn
+
+    class SpyConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        @property
+        def in_transaction(self):
+            return self._inner.in_transaction
+
+        def execute(self, sql, *args, **kwargs):
+            executed_sql.append(sql)
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def close(self):
+            return self._inner.close()
+
+    with patch.object(store, "_get_conn", side_effect=lambda *a, **kw: SpyConn(real_get_conn(*a, **kw))):
+        sess = store.validate_session(raw_token)
+        assert sess is not None
+        assert sess["username"] == "operator_1"
+    assert not any("BEGIN IMMEDIATE" in q for q in executed_sql)
+
+
+def test_session_store_expired_cleanup_and_503_on_db_outage():
+    store = SessionStore()
+    expired_token = store.create_session("expired_user", ttl_seconds=-1)
+    expired_hash = SessionStore.hash_token(expired_token)
+    assert store.validate_session(expired_token) is None
+
+    # Confirm expired row was actually deleted from SQLite
+    conn = sqlite3.connect(str(store.db_path))
+    try:
+        assert conn.execute("SELECT token FROM sessions WHERE token = ?", (expired_hash,)).fetchone() is None
+    finally:
+        conn.close()
+
+    # DB error in validate_session / revoke_session / login_rate_limiter raises PersistenceError -> HTTP 503
+    client = app.test_client()
+    token = session_store.create_session("admin")
+    client.set_cookie("auth_session", token)
+
+    with patch.object(session_store, "_validate_session_db", side_effect=sqlite3.OperationalError("disk I/O error")):
+        res = client.get("/api/history")
+        assert res.status_code == 503
+
+    with patch.object(session_store, "_revoke_session_db", side_effect=sqlite3.OperationalError("disk I/O error")):
+        res = client.post("/api/logout")
+        assert res.status_code == 503
+        # Cookie must not be cleared when server-side revocation fails
+        assert "auth_session=;" not in res.headers.get("Set-Cookie", "")
+
+    with patch.object(login_rate_limiter, "_check_db", side_effect=sqlite3.OperationalError("disk I/O error")):
+        res = client.post("/api/login", json={"username": settings.ADMIN_USER, "password": settings.ADMIN_PASSWORD})
+        assert res.status_code == 503
+
+
+def test_login_limiter_check_is_read_only_and_failures_is_read_only():
+    limiter = LoginRateLimiter(max_attempts=3, window_seconds=300, max_buckets=2)
+    executed_sql = []
+    real_get_conn = limiter._get_conn
+
+    class SpyConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, *args, **kwargs):
+            executed_sql.append(sql)
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def close(self):
+            return self._inner.close()
+
+    with patch.object(limiter, "_get_conn", side_effect=lambda *a, **kw: SpyConn(real_get_conn(*a, **kw))):
+        allowed, retry = limiter.check("10.0.0.1")
+        assert allowed is True
+        assert retry == 0
+    assert not any("BEGIN IMMEDIATE" in q or "DELETE" in q for q in executed_sql)
+
+    with pytest.raises(AttributeError):
+        limiter._failures = {}
+
+    with patch.object(limiter, "_get_conn", side_effect=sqlite3.OperationalError("boom")):
+        with pytest.raises(sqlite3.OperationalError):
+            _ = limiter._failures
+
+
+def test_login_limiter_never_evicts_active_lockouts_when_max_buckets_reached():
+    limiter = LoginRateLimiter(max_attempts=2, window_seconds=300, max_buckets=2)
+    t0 = 1_700_000_000.0
+
+    # Mixed buckets: IP-1 locked (2 failures), IP-2 unlocked (1 failure) -> IP-3 evicts IP-2, NOT IP-1
+    assert limiter.record_failure_if_allowed("10.0.0.1", now=t0)[0] is True
+    assert limiter.record_failure_if_allowed("10.0.0.1", now=t0 + 1)[0] is True
+    assert limiter.record_failure_if_allowed("10.0.0.2", now=t0 + 2)[0] is True
+    assert limiter.record_failure_if_allowed("10.0.0.3", now=t0 + 3)[0] is True
+    assert limiter.check("10.0.0.1", now=t0 + 4)[0] is False  # IP-1 lockout preserved
+
+    # Lock out IP-3 as well -> now all max_buckets=2 slots hold active lockouts
+    assert limiter.record_failure_if_allowed("10.0.0.3", now=t0 + 5)[0] is True
+    assert limiter.check("10.0.0.3", now=t0 + 6)[0] is False
+
+    # Flood from new IP-4 must fail closed in BOTH check() and record_failure_if_allowed()
+    check_ok, check_retry = limiter.check("10.0.0.4", now=t0 + 7)
+    assert check_ok is False
+    assert check_retry == 300
+
+    admitted, retry_after = limiter.record_failure_if_allowed("10.0.0.4", now=t0 + 8)
+    assert admitted is False
+    assert retry_after == 300
+    assert limiter.check("10.0.0.1", now=t0 + 9)[0] is False
+    assert limiter.check("10.0.0.3", now=t0 + 9)[0] is False
+
+
+def test_valid_session_succeeds_and_logout_invalidates():
+    client = app.test_client()
+    login_res = client.post(
+        "/api/login",
+        data=json.dumps({"username": "admin", "password": "marketing2026"}),
+        content_type="application/json",
+    )
+    assert login_res.status_code == 200
+    assert login_res.get_json()["success"] is True
+
+    # Check that cookie is an opaque random session token, not static "authenticated_admin"
+    cookie_header = login_res.headers.get("Set-Cookie", "")
+    assert "auth_session=" in cookie_header
+    assert "authenticated_admin" not in cookie_header
+
+    # Authenticated access succeeds
+    me_res = client.get("/api/me")
+    assert me_res.status_code == 200
+    assert me_res.get_json()["authenticated"] is True
+
+    # Logout revokes session on server
+    logout_res = client.post("/api/logout")
+    assert logout_res.status_code == 200
+
+    # Same client cannot access protected data anymore
+    hist_res = client.get("/api/history")
+    assert hist_res.status_code == 401
+
+
+def test_repeated_failed_login_attempts_receive_429():
+    client = app.test_client()
+    login_rate_limiter.reset()
+
+    # 5 failed login attempts
+    for i in range(5):
+        res = client.post(
+            "/api/login",
+            data=json.dumps({"username": "admin", "password": f"wrong_{i}"}),
+            content_type="application/json",
+        )
+        assert res.status_code == 401
+        assert res.get_json()["error"] == "Invalid credentials"
+
+    # 6th attempt is throttled with 429
+    res_blocked = client.post(
+        "/api/login",
+        data=json.dumps({"username": "admin", "password": "any_password"}),
+        content_type="application/json",
+    )
+    assert res_blocked.status_code == 429
+    assert "Retry-After" in res_blocked.headers
+    assert res_blocked.get_json()["error"] == "rate_limit_exceeded"
+
+
+def test_sqlite_backed_session_store_multi_process_persistence():
+    import hashlib
+
+    session_store.reset()
+
+    # Create session
+    token = session_store.create_session("admin_user_persistent")
+    assert token is not None
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    # Verify raw token is NOT stored plaintext, while SHA-256 hash IS persisted in SQLite
+    conn = get_connection()
+    try:
+        raw_row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token,)).fetchone()
+        assert raw_row is None
+        row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token_hash,)).fetchone()
+        assert row is not None
+        assert row["username"] == "admin_user_persistent"
+        assert row["expires_at"] > time.time()
+    finally:
+        conn.close()
+
+    # Verify session validates
+    sess = session_store.validate_session(token)
+    assert sess is not None
+    assert sess["username"] == "admin_user_persistent"
+
+    # Revoke session
+    assert session_store.revoke_session(token) is True
+    # Directly verify deleted in SQLite
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM sessions WHERE token = ?", (token_hash,)).fetchone()
+        assert row is None
+    finally:
+        conn.close()

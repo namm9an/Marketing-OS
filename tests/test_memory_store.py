@@ -243,3 +243,41 @@ class TestMemoryStore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+from unittest.mock import patch
+import pytest
+from app.agents.base import _strip_code_fence, run_agent
+from app.core.grounding_verifier import verify_grounding
+from app.core.primitives import new_id
+from app.db.database import init_db, save_knowledge_unit
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+
+
+def test_search_memories_stopword_and_empty_queries_do_not_inflate_hits():
+    init_db()
+    ns = store.agent_ns("branding")
+    mem_id = store.add_memory(ns, "Keep Nebius positioning sovereign and calm", tier="episodic")
+
+    for _ in range(4):
+        store.search_memories([ns], "the and of to is")
+        store.search_memories([ns], "")
+
+    row = next(m for m in store.list_memories(ns) if m["id"] == mem_id)
+    assert row["hit_count"] == 0
+    assert row["tier"] == "episodic"
+
+
+def test_search_memories_uses_word_boundaries():
+    init_db()
+    ns = store.agent_ns("product_marketing")
+    m_program = store.add_memory(ns, "Partner program incentives for enterprise buyers")
+    m_ram = store.add_memory(ns, "Highlight 80GB RAM capacity on H100 nodes")
+
+    hits = store.search_memories([ns], "ram", limit=5)
+    hit_ids = [h["id"] for h in hits]
+    assert m_ram in hit_ids
+    assert m_program not in hit_ids

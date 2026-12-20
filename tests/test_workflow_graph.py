@@ -62,3 +62,49 @@ class TestWorkflowGraph(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+from unittest.mock import patch
+import pytest
+from app.agents.base import _strip_code_fence, run_agent
+from app.core.grounding_verifier import verify_grounding
+from app.core.primitives import new_id
+from app.db.database import init_db, save_knowledge_unit
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+
+
+def test_workflow_run_recalls_own_scoped_memories_only():
+    init_db()
+    chat.run_chat("branding", "always lead our Nebius positioning with sovereign reliability")
+
+    seen_prompts = {}
+
+    def capture_gen(agent_label):
+        def _fake(*args, **kwargs):
+            seen_prompts[agent_label] = kwargs.get("user_prompt", "")
+            return {
+                "text": json.dumps(
+                    {
+                        "selected_option": "Sovereign Positioning",
+                        "statement": "Lead with sovereign reliability.",
+                        "rationale": "Aligned with CMO standing guidance.",
+                        "risks": "Standard market risk.",
+                        "confidence": "High",
+                        "evidence_ids": [],
+                    }
+                ),
+                "source": "live",
+                "model": "gemini-3.8-flash",
+            }
+        return _fake
+
+    with patch("app.agents.base.LLMService.generate", side_effect=capture_gen("branding")):
+        swarm_engine.run("How should we position against Nebius?", agent_type="branding")
+    with patch("app.agents.base.LLMService.generate", side_effect=capture_gen("pr")):
+        swarm_engine.run("How should we position against Nebius?", agent_type="pr")
+
+    assert "sovereign reliability" in seen_prompts["branding"]
+    assert "sovereign reliability" not in seen_prompts["pr"]

@@ -185,3 +185,75 @@ class TestTriageBridge(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+from unittest.mock import patch
+import pytest
+from app.agents.base import _strip_code_fence, run_agent
+from app.core.grounding_verifier import verify_grounding
+from app.core.primitives import new_id
+from app.db.database import init_db, save_knowledge_unit
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+
+
+def test_triage_loads_prior_history_and_queries_corpus_once():
+    init_db()
+    save_knowledge_unit(
+        id_str="starter:triage_h100",
+        k_class="pricing",
+        confidence="high",
+        content="Nebius lists H100 at $2.00/hr.",
+        organization="Nebius",
+        source_url="https://nebius.com/prices",
+        enriched_by="grounded_crawler",
+    )
+    first = triage.run_triage(["branding", "pr"], "Initial positioning on Nebius H100")
+
+    captured_prompts = []
+    real_search = triage.search_knowledge_units
+    search_calls = []
+
+    def count_search(*args, **kwargs):
+        search_calls.append(1)
+        return real_search(*args, **kwargs)
+
+    def fake_gen(*args, **kwargs):
+        captured_prompts.append(kwargs.get("user_prompt", ""))
+        if kwargs.get("response_schema") is not None:
+            return {
+                "text": json.dumps(
+                    {
+                        "answer": "Branding and PR align on enterprise reliability.",
+                        "agreements": ["Focus on reliability"],
+                        "tensions": [],
+                        "recommended_action": "Publish brief",
+                    }
+                ),
+                "source": "live",
+                "model": "gemini-3.8-flash",
+            }
+        return {
+            "text": "Lead with enterprise reliability.",
+            "source": "live",
+            "model": "gemini-3.8-flash",
+        }
+
+    with (
+        patch("app.graph.triage.search_knowledge_units", side_effect=count_search),
+        patch("app.graph.chat.search_knowledge_units", side_effect=AssertionError("workers must not re-query corpus")),
+        patch("app.graph.triage.LLMService.generate", side_effect=fake_gen),
+    ):
+        second = triage.run_triage(
+            ["branding", "pr"],
+            "Follow-up on Nebius H100",
+            thread_id=first["thread_id"],
+        )
+
+    assert second["success"] is True
+    assert len(search_calls) == 1
+    assert len(captured_prompts) == 3  # 2 views + 1 merge
+    for prompt in captured_prompts:
+        assert "Initial positioning on Nebius H100" in prompt

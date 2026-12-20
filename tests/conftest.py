@@ -86,6 +86,7 @@ def isolate_test_environment(monkeypatch, tmp_path, _seeded_db_template):
     3. Isolate model, API key, and observability settings from untracked local .env overrides.
     """
     from app.core.config import settings
+    from app.core.rate_limiter import rate_limiter
     from app.db.database import reset_db_state
 
     test_db = tmp_path / "test.db"
@@ -96,8 +97,14 @@ def isolate_test_environment(monkeypatch, tmp_path, _seeded_db_template):
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
     monkeypatch.setattr(settings, "LANGFUSE_PUBLIC_KEY", "")
     monkeypatch.setattr(settings, "LANGFUSE_SECRET_KEY", "")
+    rate_limiter._visitor_daily_limit = None
+    rate_limiter._ip_daily_limit = None
+    rate_limiter._host_daily_limit = None
     reset_db_state()
     try:
         yield
     finally:
+        rate_limiter._visitor_daily_limit = None
+        rate_limiter._ip_daily_limit = None
+        rate_limiter._host_daily_limit = None
         reset_db_state()

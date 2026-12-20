@@ -364,3 +364,54 @@ class TestFrontierAgentEvaluator:
         assert res["passed"] is True
         assert res["actual_category"] == "correction"
         assert res["actual_category"] == res["expected_category"]
+
+
+import json
+import sqlite3
+from unittest.mock import patch
+import pytest
+from app.agents import base as base_mod
+from app.core import rate_limiter as rl_mod, security as sec_mod
+from app.core.config import settings
+from app.core.evidence_capture import capture_retrievals
+from app.core.exceptions import PersistenceError
+from app.core.governance import evaluate_governance
+from app.core.rate_limiter import RateLimiter
+from app.db import database
+from app.eval.agent_eval import FrontierAgentEvaluator
+from app.eval.graders import CodeGrader
+from app.eval.scenarios import GOVERNANCE_SCENARIOS
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+from app.recordings import capture
+
+
+def test_code_grader_table_whitelist_and_dead_legacy_symbols_removed():
+    database.init_db()
+    ok, reason = CodeGrader.check_outcome_state(
+        db=settings.DB_PATH,
+        table="decisions; DROP TABLE decisions--",
+        expected_fields={"id": "x"},
+    )
+    assert ok is False
+    assert "Disallowed table name" in reason
+
+    assert not hasattr(rl_mod.RateLimiter, "check")
+    assert not hasattr(rl_mod.RateLimiter, "acquire")
+    assert not hasattr(rl_mod.RateLimiter, "_evaluate")
+    assert not hasattr(sec_mod, "sanitize_prompt")
+    assert not hasattr(gate, "check_hit_count_promotion")
+    assert not hasattr(store, "promote_on_hit_count")
+    assert not hasattr(base_mod, "AgentNode")
+    assert not hasattr(database, "add_memory")
+    assert not hasattr(database, "add_turn")
+
+    conn = database.get_connection()
+    try:
+        tbl = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='quota_host_requests'"
+        ).fetchone()
+        assert tbl is None
+    finally:
+        conn.close()

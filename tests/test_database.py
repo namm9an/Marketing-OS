@@ -295,3 +295,165 @@ class TestDatabaseLayer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+import sqlite3
+from unittest.mock import patch
+import pytest
+from app.agents import base as base_mod
+from app.core import rate_limiter as rl_mod, security as sec_mod
+from app.core.config import settings
+from app.core.evidence_capture import capture_retrievals
+from app.core.exceptions import PersistenceError
+from app.core.governance import evaluate_governance
+from app.core.rate_limiter import RateLimiter
+from app.db import database
+from app.eval.agent_eval import FrontierAgentEvaluator
+from app.eval.graders import CodeGrader
+from app.eval.scenarios import GOVERNANCE_SCENARIOS
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+from app.recordings import capture
+import time
+from unittest.mock import patch, MagicMock
+from app.core.rate_limiter import rate_limiter, RateLimiter
+from app.core.security import session_store, login_rate_limiter, validate_prompt
+from app.db.database import get_all_decisions, get_connection
+from app.memory import store
+from app.memory.graph import rebuild_corpus_graph
+from app.graph.chat import _history_block
+from app.main import app
+
+
+def test_fts5_operational_error_raises_persistence_error():
+    database.init_db()
+    real_conn = database.get_connection()
+
+    class FailingFtsConn:
+        def __getattr__(self, name):
+            return getattr(real_conn, name)
+
+        def execute(self, sql, params=()):
+            if "knowledge_units_fts MATCH" in sql:
+                raise sqlite3.OperationalError("fts5 syntax error: malformed MATCH")
+            return real_conn.execute(sql, params)
+
+        def close(self):
+            real_conn.close()
+
+    with patch("app.db.database.get_connection", return_value=FailingFtsConn()):
+        with pytest.raises(PersistenceError, match="Knowledge search index unavailable"):
+            database.search_knowledge_units("H100 pricing", sourced_only=True)
+
+
+def test_competitor_facts_exact_target_org_match_and_timeout_clamp_and_path_switch(tmp_path):
+    database.init_db()
+    database.save_knowledge_unit(
+        id_str="crusoe-cloud-1",
+        k_class="hardware",
+        confidence="high",
+        content="Crusoe Cloud runs H100 and B200 clusters cleanly.",
+        organization="Crusoe Cloud",
+        source_url="https://crusoe.ai/gpu",
+        enriched_by="grounded_crawler",
+    )
+    facts = database.get_competitor_facts(target_org="Cloud")
+    assert any(f["organization"] == "Crusoe Cloud" for f in facts)
+
+    conn = database.get_connection(timeout=0.0)
+    try:
+        busy = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+        assert busy >= 100
+    finally:
+        conn.close()
+
+    orig_path = settings.DB_PATH
+    alt_path = tmp_path / "second_db.sqlite"
+    try:
+        settings.DB_PATH = alt_path
+        # init_db must detect the path change automatically under _INIT_LOCK
+        database.init_db()
+        assert alt_path.exists()
+    finally:
+        settings.DB_PATH = orig_path
+        database.reset_db_state()
+
+
+def test_save_knowledge_unit_enforces_corpus_quality_and_observe_retrieval():
+    database.init_db()
+    with pytest.raises(ValueError):
+        database.save_knowledge_unit(
+            id_str="bad-junk-404",
+            k_class="documentation",
+            confidence="high",
+            content="404 Page Not Found on this server please try again later.",
+            organization="Nebius",
+            source_url="https://nebius.com/missing",
+            enriched_by="grounded_crawler",
+        )
+    with pytest.raises(ValueError):
+        database.save_knowledge_unit(
+            id_str="bad-url",
+            k_class="pricing",
+            confidence="high",
+            content="Valid length pricing details for H100 clusters.",
+            organization="Nebius",
+            source_url="javascript:alert(1)",
+            enriched_by="grounded_crawler",
+        )
+
+    database.save_knowledge_unit(
+        id_str="good-obs-1",
+        k_class="pricing",
+        confidence="high",
+        content="Nebius H100 pricing starts at $2.00/hr on-demand.",
+        organization="Nebius",
+        source_url="https://nebius.com/pricing",
+        enriched_by="grounded_crawler",
+    )
+    with capture_retrievals() as chat_rec:
+        chat.run_chat("branding", "What is Nebius H100 pricing?")
+    assert any(r["agent"] == "branding" for r in chat_rec)
+
+    with capture_retrievals() as digest_rec:
+        digest.run_digest()
+    assert any(r["agent"] == "digest" for r in digest_rec)
+
+
+def test_targeted_sqlite_contention_and_recovery():
+    import concurrent.futures
+
+    thread_id = store.create_thread("agent:branding", title="Contention Test Thread")
+    num_threads = 15
+    errors = []
+
+    def contention_worker(idx: int):
+        try:
+            if idx % 3 == 0:
+                rebuild_corpus_graph()
+            else:
+                store.add_turn(
+                    thread_id=thread_id,
+                    role="user" if idx % 2 == 1 else "agent",
+                    content=f"Contention message from worker {idx}",
+                )
+        except Exception as e:
+            errors.append((idx, e))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+        futures = [executor.submit(contention_worker, i) for i in range(num_threads)]
+        concurrent.futures.wait(futures)
+
+    assert len(errors) == 0, f"Encountered SQLite contention errors: {errors}"
+    turns = store.get_turns(thread_id)
+    # 10 turn workers should have all succeeded
+    assert len(turns) == 10
+    # Corpus graph should be fully intact
+    conn = get_connection()
+    try:
+        edge_count = conn.execute("SELECT COUNT(*) AS c FROM edges WHERE namespace = 'corpus:global'").fetchone()["c"]
+        assert edge_count > 0
+    finally:
+        conn.close()

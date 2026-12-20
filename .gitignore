@@ -16,6 +16,7 @@ scratch/
 .pytest_cache/
 .coverage
 htmlcov/
+test-reports/
 
 # Python cache & compiled files
 __pycache__/

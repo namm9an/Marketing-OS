@@ -253,3 +253,53 @@ class TestPromotionGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+from unittest.mock import patch
+import pytest
+from app.agents.base import _strip_code_fence, run_agent
+from app.core.grounding_verifier import verify_grounding
+from app.core.primitives import new_id
+from app.db.database import init_db, save_knowledge_unit
+from app.graph import chat, digest, triage
+from app.graph.workflow import swarm_engine
+from app.memory import gate, graph, store
+
+
+def test_gate_rejects_questions_with_correction_words():
+    init_db()
+    ns = store.agent_ns("branding")
+    for q in (
+        "Should we never do a price war?",
+        "Why did they stop offering H100?",
+        "Can we avoid GPU discounting?",
+    ):
+        verdict = gate.admit(ns, "user", q)
+        assert verdict["admitted"] is False
+    assert store.list_memories(ns) == []
+
+
+def test_gate_detects_duplicates_beyond_200_rows():
+    init_db()
+    ns = store.agent_ns("social")
+    first = gate.admit(ns, "user", "always keep sovereign latency benchmarks crisp")
+    assert first["admitted"] is True
+
+    # Insert 205 unrelated memories so the original falls past row 200.
+    for i in range(205):
+        store.add_memory(ns, f"unrelated filler standing note number {i}")
+
+    again = gate.admit(ns, "user", "always keep sovereign latency benchmarks crisp")
+    assert again["admitted"] is True
+    assert again["memory_id"] == first["memory_id"]
+    assert again["tier"] == "semantic"
+
+
+def test_gate_admit_rolls_back_atomically_if_anchoring_fails():
+    init_db()
+    ns = store.agent_ns("events")
+    with patch("app.memory.gate.graph.anchor_memory_conn", side_effect=RuntimeError("anchor boom")):
+        with pytest.raises(RuntimeError, match="anchor boom"):
+            gate.admit(ns, "user", "never schedule a summit against Nebius H100 week")
+    assert store.list_memories(ns) == []

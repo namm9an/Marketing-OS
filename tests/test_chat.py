@@ -159,3 +159,51 @@ class TestChatLayer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import json
+import time
+from unittest.mock import patch, MagicMock
+import pytest
+from app.core.config import settings
+from app.core.rate_limiter import rate_limiter, RateLimiter
+from app.core.security import session_store, login_rate_limiter, validate_prompt
+from app.db.database import get_all_decisions, get_connection
+from app.memory import store
+from app.memory.graph import rebuild_corpus_graph
+from app.graph.chat import _history_block
+from app.main import app
+
+
+def test_chat_continuity_beyond_40_turns():
+    thread_id = store.create_thread("agent:branding", title="Long continuous thread")
+
+    # Insert 50 turns directly into thread
+    for i in range(1, 51):
+        store.add_turn(
+            thread_id=thread_id,
+            role="user" if i % 2 == 1 else "agent",
+            content=f"Statement for conversation turn {i}",
+        )
+
+    # 1. Verify get_turns retrieves all 50 turns without truncation
+    turns = store.get_turns(thread_id)
+    assert len(turns) == 50
+    assert turns[0]["turn_number"] == 1
+    assert turns[49]["turn_number"] == 50
+
+    # 2. Verify _history_block partitions properly and does NOT label a later turn as 'Turn 1'
+    block = _history_block(turns)
+    assert "<background_context>" in block
+    assert "Summary of prior conversation (Turns 1 to 38):" in block
+    assert "Turn 1 [CMO]: Statement for conversation turn 1" in block
+    assert "Turn 38 [YOU]: Statement for conversation turn 38" in block
+    assert "ACTIVE CONVERSATION (Recent 12 turns):" in block
+    assert "Statement for conversation turn 39" in block
+    assert "Statement for conversation turn 50" in block
+
+    # 3. If a subset of turns starting at turn 20 is passed, it does not label turn 20 as 'Turn 1'
+    later_turns = turns[19:]  # turns 20 to 50
+    later_block = _history_block(later_turns)
+    assert "Turns 20 to 38" in later_block
+    assert "Turn 1 [" not in later_block
