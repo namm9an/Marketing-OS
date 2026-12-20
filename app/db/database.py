@@ -322,11 +322,46 @@ CREATE TABLE IF NOT EXISTS memories (
     provenance TEXT NOT NULL DEFAULT '',        -- which turn/user action produced it
     confidence TEXT NOT NULL DEFAULT 'medium',
     source_turn_id TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     hit_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_used_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memories_ns ON memories(namespace);
+
+CREATE TABLE IF NOT EXISTS lg_checkpoints (
+    thread_id TEXT NOT NULL,
+    checkpoint_ns TEXT NOT NULL DEFAULT '',
+    checkpoint_id TEXT NOT NULL,
+    parent_checkpoint_id TEXT,
+    type TEXT,
+    checkpoint BLOB NOT NULL,
+    metadata BLOB NOT NULL,
+    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id)
+);
+
+CREATE TABLE IF NOT EXISTS lg_checkpoint_blobs (
+    thread_id TEXT NOT NULL,
+    checkpoint_ns TEXT NOT NULL DEFAULT '',
+    channel TEXT NOT NULL,
+    version TEXT NOT NULL,
+    type TEXT NOT NULL,
+    value BLOB,
+    PRIMARY KEY (thread_id, checkpoint_ns, channel, version)
+);
+
+CREATE TABLE IF NOT EXISTS lg_checkpoint_writes (
+    thread_id TEXT NOT NULL,
+    checkpoint_ns TEXT NOT NULL DEFAULT '',
+    checkpoint_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    channel TEXT NOT NULL,
+    type TEXT,
+    value BLOB,
+    task_path TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (thread_id, checkpoint_ns, checkpoint_id, task_id, idx)
+);
 
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
@@ -500,6 +535,7 @@ def init_db(force: bool = False):
                     "memories": {
                         "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
                         "user_id": "TEXT",
+                        "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
                     },
                     "threads": {
                         "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
@@ -805,15 +841,26 @@ def get_all_decisions(
         conn.close()
 
 
+def _safe_json_loads(raw: Any, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
+
+
 def _decode_decision(row) -> Dict[str, Any]:
     decision = dict(row)
     decision["fallback_used"] = bool(decision["fallback_used"])
     decision["served_model_verified"] = bool(decision["served_model_verified"])
-    decision["evidence_ids"] = json.loads(decision["evidence_ids"] or "[]")
+    ev = _safe_json_loads(decision.get("evidence_ids"), [])
+    decision["evidence_ids"] = ev if isinstance(ev, list) else []
     if "result_json" in decision:
         snapshot = decision.pop("result_json", None)
-        decision["result"] = json.loads(snapshot) if snapshot else None
-        decision["result_available"] = snapshot is not None
+        parsed = _safe_json_loads(snapshot, None)
+        decision["result"] = parsed
+        decision["result_available"] = parsed is not None
     else:
         has_snapshot = bool(decision.pop("has_result_json", 0))
         decision["result"] = None
@@ -985,20 +1032,22 @@ def save_knowledge_unit(
 
     if not content or not isinstance(content, str) or not content.strip():
         raise ValueError("knowledge_unit content must be non-empty")
-    if enriched_by == "grounded_crawler":
+    if enriched_by in ("grounded_crawler", "verified_internal"):
         if not is_grounded_source(enriched_by, source_url):
-            raise ValueError("grounded_crawler knowledge units require a valid http(s) source_url")
+            raise ValueError(f"{enriched_by} knowledge units require a valid http(s) source_url")
         if not is_valid_corpus_content(content, min_len=10):
-            raise ValueError("grounded_crawler knowledge unit content failed corpus quality validation")
+            raise ValueError(f"{enriched_by} knowledge unit content failed corpus quality validation")
 
     if organization is None:
         organization = get_current_target_org()
     if tenant_id is None:
-        eff_tenant = (
-            GLOBAL_TENANT_ID
-            if (enriched_by in ("system", "grounded_seed", "crawler", "grounded_crawler") or is_grounded_source(enriched_by, source_url))
-            else get_current_tenant_id()
-        )
+        if enriched_by == "verified_internal" or k_class == "verified_internal":
+            # First-party company/product facts stay isolated to the caller's tenant.
+            eff_tenant = get_current_tenant_id()
+        elif enriched_by in ("system", "grounded_seed", "crawler", "grounded_crawler") or is_grounded_source(enriched_by, source_url):
+            eff_tenant = GLOBAL_TENANT_ID
+        else:
+            eff_tenant = get_current_tenant_id()
     else:
         eff_tenant = tenant_id
     init_db()
@@ -1141,6 +1190,8 @@ def get_competitor_facts(
               AND lower(trim(organization)) != lower(trim(?))
               AND lower(trim(organization)) != lower(trim(?) || ' (us)')
               AND organization NOT LIKE '%(Us)%'
+              AND enriched_by = 'grounded_crawler'
+              AND lower(coalesce(knowledge_class, '')) != 'verified_internal'
               AND is_grounded_source(enriched_by, source_url)
             ORDER BY organization, knowledge_class
             LIMIT ?

@@ -47,23 +47,30 @@ _EXTRA_ORG_ALIASES: Dict[str, str] = {
 }
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD\u180E\uFFF9-\uFFFB]+")
+
+
+def _strip_zw(text: str) -> str:
+    return _ZERO_WIDTH_RE.sub("", text or "")
+
+
 def _compact_key(text: str) -> str:
-    return re.sub(r"\s+", "", (text or "").lower())
+    return re.sub(r"\s+", "", _strip_zw(text).lower())
 
 
 def _norm_space(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", _strip_zw(text).lower())
 
 
 def _alnum(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+    return re.sub(r"[^a-z0-9]+", "", _strip_zw(text).lower())
 
 
 def extract_claims(answer: str) -> List[Dict[str, str]]:
     """Every checkable token in an answer, tagged by kind."""
     claims: List[Dict[str, str]] = []
     seen: Set[Tuple[str, str]] = set()
-    raw = answer or ""
+    raw = _strip_zw(answer)
     for kind, pattern in _PATTERNS.items():
         for match in pattern.findall(raw):
             value = (match if isinstance(match, str) else match[0]).strip()
@@ -221,10 +228,28 @@ def verify_grounding(
 
     # Clause-level cross-entity attribution check.
     # Split on sentence punctuation followed by whitespace/end (not decimals like $1.99 or URLs),
-    # plus newlines and semicolons.
+    # plus newlines and semicolons. When a sentence mentions multiple orgs, further split on
+    # comparative conjunctions so swaps like "Nebius charges $1.99/hr while Voltage Park offers H100"
+    # are attributed per sub-clause.
     alias_map = _build_org_alias_map(active_facts)
     if alias_map and active_facts:
-        for clause in re.split(r"(?:[.!?](?:\s+|$)|[\n;]+)", answer or ""):
+        clean_answer = _strip_zw(answer)
+        raw_clauses: List[str] = []
+        for sentence in re.split(r"(?:[.!?](?:\s+|$)|[\n;]+)", clean_answer):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            sent_orgs = _orgs_in_text(sentence, alias_map)
+            if len(sent_orgs) > 1:
+                sub_parts = re.split(
+                    r"(?:,\s+|\s+(?:while|whereas|versus|vs\.?|but|compared\s+to|unlike)\s+)",
+                    sentence,
+                    flags=re.IGNORECASE,
+                )
+                raw_clauses.extend(p.strip() for p in sub_parts if p.strip())
+            else:
+                raw_clauses.append(sentence)
+        for clause in raw_clauses:
             clause = clause.strip()
             if not clause:
                 continue

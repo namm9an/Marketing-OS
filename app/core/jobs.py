@@ -46,12 +46,21 @@ def _connect_path(db_path: Path, timeout: float = 10.0) -> sqlite3.Connection:
         raise
 
 
+def _safe_json_loads(raw: Optional[str]) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+
+
 def _decode_job(row: sqlite3.Row) -> Dict[str, Any]:
     job = dict(row)
     res_raw = job.pop("result_json", None)
     err_raw = job.pop("error_json", None)
-    job["result"] = json.loads(res_raw) if res_raw else None
-    job["error"] = json.loads(err_raw) if err_raw else None
+    job["result"] = _safe_json_loads(res_raw)
+    job["error"] = _safe_json_loads(err_raw)
     return job
 
 
@@ -141,12 +150,13 @@ class JobManager:
         finally:
             conn.close()
 
-    def get_job(self, job_id: str, *, tenant_id: str, db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
-        target = db_path or settings.DB_PATH
-        if not target.is_file():
-            return None
-        conn = _connect_path(target)
+    @retry_on_locked()
+    def _get_job_db(self, target: Path, job_id: str, tenant_id: str) -> Optional[Dict[str, Any]]:
+        db_uri = f"{target.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(db_uri, uri=True, timeout=5.0, isolation_level=None)
         try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 5000;")
             row = conn.execute(
                 "SELECT * FROM jobs WHERE id = ? AND tenant_id = ?",
                 (job_id, tenant_id),
@@ -154,6 +164,16 @@ class JobManager:
             return _decode_job(row) if row is not None else None
         finally:
             conn.close()
+
+    def get_job(self, job_id: str, *, tenant_id: str, db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+        target = db_path or settings.DB_PATH
+        if not target.is_file():
+            return None
+        try:
+            return self._get_job_db(target, job_id, tenant_id)
+        except sqlite3.Error as exc:
+            log.exception("Failed to read async job record")
+            raise PersistenceError("Job store unavailable") from exc
 
     def submit(
         self,
@@ -205,7 +225,7 @@ class JobManager:
             except AppException as exc:
                 err_payload = {
                     "error": exc.error_code,
-                    "message": str(exc),
+                    "message": redact_credentials(str(exc)),
                     "status": exc.status_code,
                 }
                 if exc.retry_after is not None:

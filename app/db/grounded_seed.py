@@ -5,8 +5,6 @@ from contextlib import closing
 from pathlib import Path
 
 from app.core.grounding import (
-    JUNK_SIGNATURES,
-    PAGE_CHROME_SIGNATURES,
     is_grounded_source,
     is_valid_corpus_content,
 )

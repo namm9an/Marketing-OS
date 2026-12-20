@@ -254,12 +254,61 @@ class RequestSchema(SchemaBase):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
 
+_VALID_PERSONA_IDS = frozenset({
+    "enterprise_cto",
+    "ml_infra_engineer",
+    "startup_founder",
+    "dev_community",
+    "procurement_buyer",
+    "sovereign_govt_buyer",
+    "custom",
+})
+_VALID_CONTENT_TYPES = frozenset({
+    "blog_technical",
+    "blog_promotional",
+    "email_promotional",
+    "social_linkedin",
+    "social_x_thread",
+})
+
+
+def _validate_social_options_dict(value):
+    if value is None:
+        return None
+    from app.core.social_schemas import SocialOptionsSchema
+    return SocialOptionsSchema.model_validate(value).model_dump()
+
+
+def _validate_persona_opt(value):
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if cleaned not in _VALID_PERSONA_IDS:
+        raise ValueError(f"unknown audience_persona: {value!r}")
+    return cleaned
+
+
+def _validate_content_type_opt(value):
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if cleaned not in _VALID_CONTENT_TYPES:
+        raise ValueError(f"unknown content_type: {value!r}")
+    return cleaned
+
+
 class RunRequestSchema(RequestSchema):
     """Input payload validation for /api/run endpoint."""
 
     agent_type: AgentType = "branding"
     goal: StrictStr = Field(..., min_length=1)
     provider: Optional[StrictStr] = None
+    social_options: Optional[Dict[str, Any]] = None
+
+    @field_validator("social_options")
+    @classmethod
+    def check_social_options(cls, value):
+        return _validate_social_options_dict(value)
 
 
 class ThreadSchema(SchemaBase):
@@ -290,6 +339,19 @@ class ChatRequestSchema(RequestSchema):
     message: StrictStr = Field(..., min_length=1)
     thread_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
     provider: StrictStr = "gemini-3.8-flash"
+    audience_persona: Optional[StrictStr] = Field(default=None, min_length=1, max_length=64)
+    content_type: Optional[StrictStr] = Field(default=None, min_length=1, max_length=64)
+    save_standing_rule: bool = False
+
+    @field_validator("audience_persona")
+    @classmethod
+    def check_audience_persona(cls, value):
+        return _validate_persona_opt(value)
+
+    @field_validator("content_type")
+    @classmethod
+    def check_content_type(cls, value):
+        return _validate_content_type_opt(value)
 
 
 class TriageRequestSchema(RequestSchema):
@@ -341,12 +403,31 @@ class V1RunRequestSchema(StrictRequestSchema):
     agent_type: AgentType = "branding"
     goal: StrictStr = Field(..., min_length=1)
     async_mode: bool = False
+    social_options: Optional[Dict[str, Any]] = None
+
+    @field_validator("social_options")
+    @classmethod
+    def check_social_options(cls, value):
+        return _validate_social_options_dict(value)
 
 
 class V1ChatRequestSchema(StrictRequestSchema):
     agent: AgentType = "branding"
     message: StrictStr = Field(..., min_length=1)
     thread_id: Optional[StrictStr] = Field(default=None, min_length=1, max_length=128)
+    audience_persona: Optional[StrictStr] = Field(default=None, min_length=1, max_length=64)
+    content_type: Optional[StrictStr] = Field(default=None, min_length=1, max_length=64)
+    save_standing_rule: bool = False
+
+    @field_validator("audience_persona")
+    @classmethod
+    def check_audience_persona(cls, value):
+        return _validate_persona_opt(value)
+
+    @field_validator("content_type")
+    @classmethod
+    def check_content_type(cls, value):
+        return _validate_content_type_opt(value)
 
 
 class V1TriageRequestSchema(StrictRequestSchema):

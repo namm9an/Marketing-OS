@@ -90,6 +90,72 @@ def _make_worker(agent_type: str):
     def worker(state: SwarmState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
         req_id, res_id = runtime_from_config(config)
         tid = state.get("tenant_id")
+        if agent_type == "social" and state.get("social_options") is not None:
+            from app.core.social_schemas import SocialOptionsSchema
+            from app.graph.social_content import run_social_content
+
+            raw_opts = state.get("social_options") or {}
+            opts = SocialOptionsSchema.model_validate(raw_opts)
+            studio = run_social_content(
+                goal=state["goal_statement"],
+                content_type=opts.content_type,
+                audience_persona=opts.audience_persona,
+                custom_persona=opts.custom_persona.model_dump() if opts.custom_persona else None,
+                quality_mode=opts.quality_mode,
+                hitl_mode="post_hoc",
+                provider=state.get("provider", DEFAULT_PROVIDER),
+                request_id=req_id or state.get("request_id"),
+                tenant_id=tid,
+                target_org=state.get("target_org"),
+                target_industry=state.get("target_industry"),
+                created_by=state.get("created_by"),
+                created_by_user_id=state.get("created_by_user_id"),
+                voice_rules=opts.voice_rules.model_dump() if opts.voice_rules else None,
+                inline_briefs=[b.model_dump() for b in opts.inline_briefs],
+                include_cross_agent_lenses=opts.include_cross_agent_lenses,
+                standing_rules=opts.standing_rules,
+                save_standing_rules=opts.save_standing_rules,
+                _defer_persist=True,
+            )
+            deliv = studio.get("deliverable") or {}
+            title = (
+                deliv.get("title")
+                or deliv.get("subject_line")
+                or deliv.get("topic_hook")
+                or deliv.get("hook_before_fold")
+                or f"Social Content ({opts.content_type})"
+            )
+            statement = (
+                deliv.get("summary")
+                or deliv.get("full_post")
+                or deliv.get("body_markdown")
+                or "\n".join(deliv.get("posts") or [])
+                or title
+            )
+            ver = studio.get("verification") or {}
+            la = ver.get("layer_a") or {}
+            gc = la.get("grounding_check") or {}
+            cc = la.get("citation_check") or {}
+            tel = studio.get("telemetry") or {}
+            recalled_mems = store_recall_summary(agent_type, state["goal_statement"], tenant_id=tid)
+            return {
+                "telemetry": provider_metrics(tel),
+                "selected_option": str(title)[:180],
+                "positioning_statement": str(statement),
+                "rationale": (studio.get("outline") or {}).get("hook_thesis") or f"Drafted {opts.content_type} for {opts.audience_persona}.",
+                "risks": "; ".join(ver.get("issues") or []) or "None identified",
+                "confidence": studio.get("confidence", "Low"),
+                "notice": studio.get("notice"),
+                "retrieval_ms": 0.0,
+                "facts_retrieved": int(studio.get("facts_retrieved") or 0),
+                "evidence_ids": list(studio.get("evidence_ids") or []),
+                "invalid_evidence_ids_count": int(cc.get("invalid_count") or 0),
+                "unsupported_claims_count": int(gc.get("unsupported_count") or 0),
+                "grounding": gc,
+                "recalled_memories": recalled_mems,
+                "content_studio": studio,
+            }
+
         recalled = recall_scoped_memories(agent_type, state["goal_statement"], tenant_id=tid)
         memories = recalled["memories"]
         parsed = run_agent(
@@ -124,6 +190,14 @@ def _make_worker(agent_type: str):
         }
     worker.__name__ = f"{agent_type}_agent"
     return worker
+
+
+def store_recall_summary(agent_type: str, query: str, tenant_id: Optional[str] = None) -> list:
+    recalled = recall_scoped_memories(agent_type, query, tenant_id=tenant_id)
+    return [
+        {"id": m["id"], "tier": m["tier"], "namespace": m["namespace"], "content": m["content"]}
+        for m in recalled["memories"]
+    ]
 
 
 def _governance(state: SwarmState) -> Dict[str, Any]:
@@ -212,6 +286,7 @@ class SwarmWorkflowEngine:
         target_industry: Optional[str] = None,
         created_by: Optional[str] = None,
         created_by_user_id: Optional[str] = None,
+        social_options: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from app.core.auth import resolve_execution_scope
 
@@ -235,6 +310,7 @@ class SwarmWorkflowEngine:
             "target_industry": eff_industry,
             "created_by": eff_created_by,
             "created_by_user_id": eff_created_uid,
+            "social_options": social_options,
             "_defer_persist": True,
         }
         config: Dict[str, Any] = {
@@ -297,6 +373,8 @@ class SwarmWorkflowEngine:
         }
         if final.get("notice"):
             res["notice"] = final["notice"]
+        if final.get("content_studio") is not None:
+            res["content_studio"] = final["content_studio"]
         res["goalStatement"] = goal_statement
         try:
             save_decision(

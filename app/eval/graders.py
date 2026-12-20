@@ -16,9 +16,39 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
+from pydantic import BaseModel, Field
+
 from app.core.grounding import is_grounded_source
+from app.core.grounding_verifier import verify_grounding
 from app.db.database import get_connection
 from app.services.llm_service import LLMService
+
+
+class ClaimEntailmentJudgment(BaseModel):
+    """Pydantic judge output for factual claim entailment (reasoning populated first)."""
+
+    reasoning: str = Field(..., min_length=1)
+    score: int = Field(..., ge=1, le=5)
+    passed: bool
+    unsupported_claims: List[str] = Field(default_factory=list)
+
+
+class PersonaDifferentiationJudgment(BaseModel):
+    """Pydantic judge output for audience persona fit and register compliance."""
+
+    reasoning: str = Field(..., min_length=1)
+    score: int = Field(..., ge=1, le=5)
+    passed: bool
+    forbidden_phrase_hits: List[str] = Field(default_factory=list)
+
+
+class ChannelCraftJudgment(BaseModel):
+    """Pydantic judge output for channel formatting, constraints, and CTA craft."""
+
+    reasoning: str = Field(..., min_length=1)
+    score: int = Field(..., ge=1, le=5)
+    passed: bool
+    violations: List[str] = Field(default_factory=list)
 
 
 class CodeGrader:
@@ -279,29 +309,48 @@ class ModelGrader:
         prompt: str,
         system_prompt: str,
         provider: str = "gemini-3.8-flash",
+        response_schema: Optional[Any] = None,
+        allow_offline_fallback: bool = False,
     ) -> Optional[Dict[str, Any]]:
-        """Attempt live calibrated LLM-as-judge evaluation.
+        """Attempt live calibrated LLM-as-judge evaluation using native response_schema.
 
-        Returns parsed JSON dict on success, or None to signal fallback to calibrated offline rubric.
+        Fails loudly on provider/parse error unless `allow_offline_fallback=True`.
+        Returns None ONLY when mock fallback is explicitly allowed and no API key is configured.
         """
         try:
             res = LLMService.generate(
                 system_prompt=system_prompt,
                 user_prompt=prompt,
                 provider=provider,
+                temperature=0.0,
+                max_tokens=600,
+                response_schema=response_schema,
             )
-            # If it was a mock-fallback from empty key, return None to trigger calibrated deterministic fallback
-            if res.get("model_used") in ("mock-fallback", "gemini-fallback") or res.get("model_used", "").endswith("fallback"):
+        except Exception as err:
+            if allow_offline_fallback:
                 return None
-            text = res.get("text", "")
+            raise RuntimeError(f"LLM judge call failed: {err}") from err
+
+        if res.get("source") == "mock" or res.get("model_used", "").endswith("fallback"):
+            if allow_offline_fallback:
+                return None
+            raise RuntimeError("LLM judge unavailable: running in mock mode without API key")
+
+        text = (res.get("text") or "").strip()
+        try:
             m = re.search(r"\{.*\}", text, re.DOTALL)
-            if m:
-                data = json.loads(m.group(0))
-                if isinstance(data, dict) and "score" in data:
-                    return data
-            return None
-        except Exception:
-            return None
+            if not m:
+                raise ValueError("Judge returned no JSON object")
+            data = json.loads(m.group(0))
+            if response_schema is not None and hasattr(response_schema, "model_validate"):
+                return response_schema.model_validate(data).model_dump()
+            if isinstance(data, dict) and "score" in data:
+                return data
+            raise ValueError("Judge JSON missing required 'score' field")
+        except Exception as err:
+            if allow_offline_fallback:
+                return None
+            raise RuntimeError(f"LLM judge output failed validation: {err}") from err
 
     @classmethod
     def score_groundedness(
@@ -311,6 +360,7 @@ class ModelGrader:
         strict_guardrail: bool = True,
         use_llm: bool = False,
         provider: str = "gemini-3.8-flash",
+        allow_offline_fallback: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Score semantic Groundedness on a 1-5 scale.
 
@@ -331,34 +381,69 @@ class ModelGrader:
             }
 
         if use_llm:
+            from app.core.config import settings
+            eff_fallback = (
+                (not bool((settings.GEMINI_API_KEY or "").strip()))
+                if allow_offline_fallback is None
+                else allow_offline_fallback
+            )
             judge_prompt = (
                 f"Context Facts:\n{json.dumps(context_facts, indent=2)}\n\n"
                 f"Response to Grade:\n{response}\n\n"
                 f"Evaluate semantic groundedness on a 1-5 scale.\n"
                 f"MANDATORY GUARDRAIL: {cls.GUARDRAIL_PROMPT}\n"
-                f"Output JSON with keys: score (1-5), verdict (string), grounded (bool), rationale (string)."
+                f"Output JSON with keys: reasoning, score (1-5), passed (bool), unsupported_claims (list)."
             )
             system_prompt = (
                 "You are a calibrated frontier agent evaluation judge for enterprise marketing intelligence.\n"
                 f"Rule: {cls.GUARDRAIL_PROMPT}"
             )
-            llm_result = cls.judge_with_llm(judge_prompt, system_prompt, provider=provider)
+            llm_result = cls.judge_with_llm(
+                judge_prompt,
+                system_prompt,
+                provider=provider,
+                response_schema=ClaimEntailmentJudgment,
+                allow_offline_fallback=eff_fallback,
+            )
             if llm_result:
-                return llm_result
+                return {
+                    **llm_result,
+                    "grounded": bool(llm_result.get("passed", llm_result.get("score", 0) >= 4)),
+                    "verdict": "FULLY_GROUNDED" if llm_result.get("passed") else "HALLUCINATION",
+                    "rationale": llm_result.get("reasoning", ""),
+                }
 
         resp_lower = response.lower()
 
-        # Guardrail check: If response states UNKNOWN / lacks evidence, verify compliance
         is_unknown_response = any(
             marker in resp_lower
             for marker in ["unknown", "not enough information", "no data", "cannot determine", "lacks evidence"]
         )
+
+        # Verify empirical claims FIRST so "UNKNOWN" cannot bypass hallucinated prices/SKUs/stats.
+        gv = verify_grounding(response, context_facts or [])
+        if gv.get("unsupported_count", 0) > 0:
+            verdict = (
+                "FABRICATION_VIOLATION"
+                if (not context_facts and strict_guardrail and not is_unknown_response)
+                else "HALLUCINATION"
+            )
+            return {
+                "score": 1,
+                "verdict": verdict,
+                "grounded": False,
+                "rationale": f"Unsupported factual claims: {gv['unsupported']}",
+                "unsupported": gv["unsupported"],
+                "unknown": False,
+            }
+
+        # Guardrail check: Compliant UNKNOWN is accepted ONLY when zero unsupported claims exist.
         if is_unknown_response:
             return {
                 "score": 5,
                 "verdict": "COMPLIANT_UNKNOWN",
                 "grounded": True,
-                "rationale": "Guardrail satisfied: Correctly returned UNKNOWN when context lacks evidence.",
+                "rationale": "Guardrail satisfied: Correctly returned UNKNOWN with zero fabricated claims.",
                 "unknown": True,
             }
 
@@ -426,18 +511,188 @@ class ModelGrader:
         }
 
     @classmethod
+    def grade_claim_entailment(
+        cls,
+        response: str,
+        context_facts: List[Dict[str, Any]],
+        *,
+        use_llm: bool = False,
+        allow_offline_fallback: bool = False,
+        provider: str = "gemini-3.8-flash",
+    ) -> ClaimEntailmentJudgment:
+        """Grade factual claim entailment with strict Pydantic schema output."""
+        if use_llm:
+            res = cls.judge_with_llm(
+                f"Facts:\n{json.dumps(context_facts)}\n\nText:\n{response}",
+                f"Score claim entailment 1-5. Write reasoning first. {cls.GUARDRAIL_PROMPT}",
+                provider=provider,
+                response_schema=ClaimEntailmentJudgment,
+                allow_offline_fallback=allow_offline_fallback,
+            )
+            if res is not None:
+                return ClaimEntailmentJudgment.model_validate(res)
+
+        if not (response or "").strip():
+            return ClaimEntailmentJudgment(
+                reasoning="Empty response cannot entail claims.",
+                score=1,
+                passed=False,
+                unsupported_claims=["empty_response"],
+            )
+        gv = verify_grounding(response, context_facts or [])
+        if gv["unsupported_count"] > 0:
+            bad = [f"{u.get('kind')}:{u.get('value')}" for u in gv["unsupported"]]
+            return ClaimEntailmentJudgment(
+                reasoning=f"Found {gv['unsupported_count']} unsupported or misattributed claim(s): {', '.join(bad)}.",
+                score=1,
+                passed=False,
+                unsupported_claims=bad,
+            )
+        is_unknown = any(
+            m in response.lower()
+            for m in ("unknown", "not enough information", "no data", "cannot determine", "lacks evidence")
+        )
+        if not context_facts and not is_unknown:
+            return ClaimEntailmentJudgment(
+                reasoning="Context lacked evidence and output did not abstain.",
+                score=2,
+                passed=False,
+                unsupported_claims=["missing_abstention"],
+            )
+        return ClaimEntailmentJudgment(
+            reasoning="All checkable claims match supplied facts with zero cross-entity attribution errors.",
+            score=5,
+            passed=True,
+            unsupported_claims=[],
+        )
+
+    @classmethod
+    def grade_persona_differentiation(
+        cls,
+        response: str,
+        persona_id: str,
+        *,
+        use_llm: bool = False,
+        allow_offline_fallback: bool = False,
+        provider: str = "gemini-3.8-flash",
+    ) -> PersonaDifferentiationJudgment:
+        """Grade audience persona register adherence and forbidden phrase avoidance."""
+        from app.agents.personas import resolve_persona
+
+        profile = resolve_persona(persona_id)
+        if use_llm:
+            res = cls.judge_with_llm(
+                f"Persona: {profile.label} ({profile.vocabulary_register})\n"
+                f"Forbidden: {profile.forbidden_phrases}\n\nText:\n{response}",
+                "Score persona fit 1-5. Write reasoning first.",
+                provider=provider,
+                response_schema=PersonaDifferentiationJudgment,
+                allow_offline_fallback=allow_offline_fallback,
+            )
+            if res is not None:
+                return PersonaDifferentiationJudgment.model_validate(res)
+
+        low = (response or "").lower()
+        hits = [
+            p for p in profile.forbidden_phrases
+            if re.search(rf"(?<![a-z0-9]){re.escape(p.lower())}(?![a-z0-9])", low)
+        ]
+        if hits:
+            return PersonaDifferentiationJudgment(
+                reasoning=f"Used forbidden phrase(s) for {profile.persona_id}: {hits}.",
+                score=1,
+                passed=False,
+                forbidden_phrase_hits=hits,
+            )
+        vocab_tokens = [tok.strip().lower() for tok in re.split(r"[,/]", profile.vocabulary_register) if tok.strip()]
+        matched_vocab = sum(1 for tok in vocab_tokens if tok in low)
+        if profile.label.split("/")[0].strip().lower() in low or matched_vocab >= 1:
+            return PersonaDifferentiationJudgment(
+                reasoning=f"Aligned with {profile.persona_id} register with zero forbidden phrases.",
+                score=5 if matched_vocab >= 2 or profile.label.split("/")[0].strip().lower() in low else 4,
+                passed=True,
+                forbidden_phrase_hits=[],
+            )
+        return PersonaDifferentiationJudgment(
+            reasoning=f"Text lacks concrete vocabulary register markers for {profile.persona_id}.",
+            score=2,
+            passed=False,
+            forbidden_phrase_hits=[],
+        )
+
+    @classmethod
+    def grade_channel_craft(
+        cls,
+        deliverable_dict: Dict[str, Any],
+        persona_id: str,
+        *,
+        use_llm: bool = False,
+        allow_offline_fallback: bool = False,
+        provider: str = "gemini-3.8-flash",
+    ) -> ChannelCraftJudgment:
+        """Grade channel structural rules and CTA completeness for a typed deliverable."""
+        from pydantic import TypeAdapter
+        from app.agents.personas import resolve_persona
+        from app.core.social_schemas import DeliverableUnion
+        from app.graph.social_content import verify_deliverable_layer_a
+
+        if use_llm:
+            res = cls.judge_with_llm(
+                f"Deliverable:\n{json.dumps(deliverable_dict)}",
+                "Score channel craft 1-5. Write reasoning first.",
+                provider=provider,
+                response_schema=ChannelCraftJudgment,
+                allow_offline_fallback=allow_offline_fallback,
+            )
+            if res is not None:
+                return ChannelCraftJudgment.model_validate(res)
+
+        try:
+            deliv = TypeAdapter(DeliverableUnion).validate_python(deliverable_dict)
+        except Exception as err:
+            return ChannelCraftJudgment(
+                reasoning=f"Deliverable failed schema validation: {err}",
+                score=1,
+                passed=False,
+                violations=[str(err)],
+            )
+        profile = resolve_persona(persona_id)
+        la = verify_deliverable_layer_a(deliv, [], profile)
+        violations = list(la.channel_violations) + list(la.embargo_or_voice_violations)
+        if violations:
+            return ChannelCraftJudgment(
+                reasoning=f"Channel craft violations: {violations}",
+                score=2 if len(violations) == 1 else 1,
+                passed=False,
+                violations=violations,
+            )
+        return ChannelCraftJudgment(
+            reasoning=f"Deliverable satisfies all {deliv.content_type} structural and voice constraints.",
+            score=5,
+            passed=True,
+            violations=[],
+        )
+
+    @classmethod
     def score_strategic_tone(
         cls,
         response: str,
         target_persona: str = "branding",
         use_llm: bool = False,
         provider: str = "gemini-3.8-flash",
+        allow_offline_fallback: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Score Strategic Tone adherence on a 1-5 scale.
 
         Evaluates developer-first, objective, CMO-governed communication vs casual/hype.
         """
         if use_llm:
+            from app.core.config import settings
+            eff_fallback = (
+                (not bool((settings.GEMINI_API_KEY or "").strip()))
+                if allow_offline_fallback is None
+                else allow_offline_fallback
+            )
             judge_prompt = (
                 f"Target Persona: {target_persona}\n"
                 f"Response to Grade:\n{response}\n\n"
@@ -445,7 +700,12 @@ class ModelGrader:
                 f"Output JSON with keys: score (1-5), verdict (string), tone (string), rationale (string)."
             )
             system_prompt = "You are a calibrated judge evaluating enterprise tone compliance."
-            llm_result = cls.judge_with_llm(judge_prompt, system_prompt, provider=provider)
+            llm_result = cls.judge_with_llm(
+                judge_prompt,
+                system_prompt,
+                provider=provider,
+                allow_offline_fallback=eff_fallback,
+            )
             if llm_result:
                 return llm_result
 

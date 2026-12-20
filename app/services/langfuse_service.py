@@ -2,7 +2,6 @@
 LangFuse Observability & Tracing Service
 """
 
-import os
 import logging
 from typing import Optional, Any
 from app.core.config import settings

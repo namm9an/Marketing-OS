@@ -47,4 +47,6 @@ class SwarmState(TypedDict, total=False):
     target_industry: Optional[str]
     created_by: Optional[str]
     created_by_user_id: Optional[str]
+    social_options: Optional[Dict[str, Any]]
+    content_studio: Optional[Dict[str, Any]]
     _defer_persist: Optional[bool]

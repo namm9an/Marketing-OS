@@ -1,0 +1,389 @@
+"""SQLite-backed LangGraph checkpointer (Phase 4, Item 063).
+
+Zero external dependencies: persists checkpoints, channel blobs, and pending writes
+in the existing WAL-mode SQLite database (`lg_checkpoints`, `lg_checkpoint_blobs`,
+`lg_checkpoint_writes`) behind the standard `BaseCheckpointSaver` interface so
+Phase 5 can swap directly to `PostgresSaver`.
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import AsyncIterator, Iterator, Sequence
+from typing import Any, Optional
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import (
+    BaseCheckpointSaver,
+    ChannelVersions,
+    Checkpoint,
+    CheckpointMetadata,
+    CheckpointTuple,
+    WRITES_IDX_MAP,
+    get_checkpoint_id,
+    get_checkpoint_metadata,
+    writes_sort_key,
+)
+
+from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
+
+
+def scoped_thread_id(tenant_id: str, thread_id: str) -> str:
+    """Tenant-namespace checkpoint thread IDs to eliminate cross-tenant collisions."""
+    clean_tenant = (tenant_id or "default").strip() or "default"
+    clean_thread = (thread_id or "").strip()
+    if not clean_thread:
+        raise ValueError("thread_id must be non-empty")
+    return f"{clean_tenant}:{clean_thread}"
+
+
+def checkpoint_exists(tenant_id: str, thread_id: str) -> bool:
+    """Return True if a checkpoint exists for `(tenant_id, thread_id)`."""
+    if not (thread_id or "").strip():
+        return False
+    init_db()
+    key = scoped_thread_id(tenant_id, thread_id)
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM lg_checkpoints WHERE thread_id = ? LIMIT 1",
+            (key,),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+class SqliteSaver(BaseCheckpointSaver[str]):
+    """Durable SQLite checkpointer supporting LangGraph `interrupt()` and `Command(resume=...)`."""
+
+    def _load_blobs(
+        self,
+        conn,
+        thread_id: str,
+        checkpoint_ns: str,
+        versions: ChannelVersions,
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for channel, version in versions.items():
+            row = conn.execute(
+                "SELECT type, value FROM lg_checkpoint_blobs "
+                "WHERE thread_id = ? AND checkpoint_ns = ? AND channel = ? AND version = ?",
+                (thread_id, checkpoint_ns, channel, str(version)),
+            ).fetchone()
+            if row is None or row["type"] == "empty":
+                continue
+            blob = bytes(row["value"]) if row["value"] is not None else b""
+            result[channel] = self.serde.loads_typed((row["type"], blob))
+        return result
+
+    def _ordered_writes(
+        self,
+        conn,
+        thread_id: str,
+        checkpoint_ns: str,
+        checkpoint_id: str,
+    ) -> list[tuple[str, str, Any]]:
+        rows = conn.execute(
+            "SELECT task_id, idx, channel, type, value, task_path "
+            "FROM lg_checkpoint_writes "
+            "WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?",
+            (thread_id, checkpoint_ns, checkpoint_id),
+        ).fetchall()
+        ordered = sorted(
+            rows,
+            key=lambda r: writes_sort_key(r["task_path"] or "", r["task_id"], int(r["idx"])),
+        )
+        return [
+            (
+                r["task_id"],
+                r["channel"],
+                self.serde.loads_typed((r["type"], bytes(r["value"]) if r["value"] is not None else b"")),
+            )
+            for r in ordered
+        ]
+
+    def _load_metadata(self, raw_meta: Any) -> CheckpointMetadata:
+        if isinstance(raw_meta, bytes):
+            meta_type, meta_payload = raw_meta.split(b"\x00", 1) if b"\x00" in raw_meta[:24] else (b"json", raw_meta)
+            return self.serde.loads_typed((meta_type.decode("ascii"), meta_payload))
+        return {}
+
+    def _dump_metadata(self, config: RunnableConfig, metadata: CheckpointMetadata) -> bytes:
+        meta_type, meta_bytes = self.serde.dumps_typed(get_checkpoint_metadata(config, metadata))
+        return meta_type.encode("ascii") + b"\x00" + meta_bytes
+
+    def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
+        init_db()
+        thread_id = config["configurable"]["thread_id"]
+        checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
+        checkpoint_id = get_checkpoint_id(config)
+        conn = get_connection()
+        try:
+            if checkpoint_id:
+                row = conn.execute(
+                    "SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata "
+                    "FROM lg_checkpoints WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ?",
+                    (thread_id, checkpoint_ns, checkpoint_id),
+                ).fetchone()
+                out_config = config
+            else:
+                row = conn.execute(
+                    "SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata "
+                    "FROM lg_checkpoints WHERE thread_id = ? AND checkpoint_ns = ? "
+                    "ORDER BY checkpoint_id DESC LIMIT 1",
+                    (thread_id, checkpoint_ns),
+                ).fetchone()
+                out_config = (
+                    {
+                        "configurable": {
+                            "thread_id": thread_id,
+                            "checkpoint_ns": checkpoint_ns,
+                            "checkpoint_id": row["checkpoint_id"],
+                        }
+                    }
+                    if row is not None
+                    else config
+                )
+            if row is None:
+                return None
+            cp_id = row["checkpoint_id"]
+            parent_id = row["parent_checkpoint_id"]
+            cp_data: Checkpoint = self.serde.loads_typed((row["type"], bytes(row["checkpoint"])))
+            metadata = self._load_metadata(bytes(row["metadata"]) if row["metadata"] is not None else b"")
+            return CheckpointTuple(
+                config=out_config,
+                checkpoint={
+                    **cp_data,
+                    "channel_values": self._load_blobs(conn, thread_id, checkpoint_ns, cp_data["channel_versions"]),
+                },
+                metadata=metadata,
+                pending_writes=self._ordered_writes(conn, thread_id, checkpoint_ns, cp_id),
+                parent_config=(
+                    {
+                        "configurable": {
+                            "thread_id": thread_id,
+                            "checkpoint_ns": checkpoint_ns,
+                            "checkpoint_id": parent_id,
+                        }
+                    }
+                    if parent_id
+                    else None
+                ),
+            )
+        finally:
+            conn.close()
+
+    def list(
+        self,
+        config: Optional[RunnableConfig],
+        *,
+        filter: Optional[dict[str, Any]] = None,
+        before: Optional[RunnableConfig] = None,
+        limit: Optional[int] = None,
+    ) -> Iterator[CheckpointTuple]:
+        init_db()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if config:
+            clauses.append("thread_id = ?")
+            params.append(config["configurable"]["thread_id"])
+            if "checkpoint_ns" in config["configurable"]:
+                clauses.append("checkpoint_ns = ?")
+                params.append(config["configurable"]["checkpoint_ns"])
+            cp_id = get_checkpoint_id(config)
+            if cp_id:
+                clauses.append("checkpoint_id = ?")
+                params.append(cp_id)
+        if before and (before_id := get_checkpoint_id(before)):
+            clauses.append("checkpoint_id < ?")
+            params.append(before_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                f"SELECT thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata "
+                f"FROM lg_checkpoints {where} ORDER BY checkpoint_id DESC",
+                params,
+            ).fetchall()
+            emitted = 0
+            for row in rows:
+                metadata = self._load_metadata(bytes(row["metadata"]) if row["metadata"] is not None else b"")
+                if filter and not all(v == metadata.get(k) for k, v in filter.items()):
+                    continue
+                if limit is not None and emitted >= limit:
+                    break
+                emitted += 1
+                tid = row["thread_id"]
+                cns = row["checkpoint_ns"]
+                cid = row["checkpoint_id"]
+                pid = row["parent_checkpoint_id"]
+                cp_data: Checkpoint = self.serde.loads_typed((row["type"], bytes(row["checkpoint"])))
+                yield CheckpointTuple(
+                    config={"configurable": {"thread_id": tid, "checkpoint_ns": cns, "checkpoint_id": cid}},
+                    checkpoint={
+                        **cp_data,
+                        "channel_values": self._load_blobs(conn, tid, cns, cp_data["channel_versions"]),
+                    },
+                    metadata=metadata,
+                    pending_writes=self._ordered_writes(conn, tid, cns, cid),
+                    parent_config=(
+                        {"configurable": {"thread_id": tid, "checkpoint_ns": cns, "checkpoint_id": pid}}
+                        if pid
+                        else None
+                    ),
+                )
+        finally:
+            conn.close()
+
+    @retry_on_locked()
+    def put(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        init_db()
+        c = checkpoint.copy()
+        thread_id = config["configurable"]["thread_id"]
+        checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
+        parent_id = config["configurable"].get("checkpoint_id")
+        values: dict[str, Any] = c.pop("channel_values", {})  # type: ignore[misc]
+        cp_type, cp_bytes = self.serde.dumps_typed(c)
+        meta_blob = self._dump_metadata(config, metadata)
+
+        conn = get_connection(isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for channel, version in new_versions.items():
+                if channel in values:
+                    val_type, val_bytes = self.serde.dumps_typed(values[channel])
+                else:
+                    val_type, val_bytes = "empty", b""
+                conn.execute(
+                    "INSERT OR REPLACE INTO lg_checkpoint_blobs "
+                    "(thread_id, checkpoint_ns, channel, version, type, value) VALUES (?, ?, ?, ?, ?, ?)",
+                    (thread_id, checkpoint_ns, channel, str(version), val_type, val_bytes),
+                )
+            conn.execute(
+                "INSERT OR REPLACE INTO lg_checkpoints "
+                "(thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (thread_id, checkpoint_ns, checkpoint["id"], parent_id, cp_type, cp_bytes, meta_blob),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            safe_rollback(conn)
+            raise
+        finally:
+            conn.close()
+        return {
+            "configurable": {
+                "thread_id": thread_id,
+                "checkpoint_ns": checkpoint_ns,
+                "checkpoint_id": checkpoint["id"],
+            }
+        }
+
+    @retry_on_locked()
+    def put_writes(
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        init_db()
+        thread_id = config["configurable"]["thread_id"]
+        checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
+        checkpoint_id = config["configurable"]["checkpoint_id"]
+        conn = get_connection(isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            for idx, (channel, value) in enumerate(writes):
+                write_idx = WRITES_IDX_MAP.get(channel, idx)
+                val_type, val_bytes = self.serde.dumps_typed(value)
+                verb = "INSERT OR IGNORE" if write_idx >= 0 else "INSERT OR REPLACE"
+                conn.execute(
+                    f"{verb} INTO lg_checkpoint_writes "
+                    "(thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value, task_path) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (thread_id, checkpoint_ns, checkpoint_id, task_id, write_idx, channel, val_type, val_bytes, task_path or ""),
+                )
+            conn.execute("COMMIT")
+        except Exception:
+            safe_rollback(conn)
+            raise
+        finally:
+            conn.close()
+
+    @retry_on_locked()
+    def delete_thread(self, thread_id: str) -> None:
+        init_db()
+        conn = get_connection(isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM lg_checkpoints WHERE thread_id = ?", (thread_id,))
+            conn.execute("DELETE FROM lg_checkpoint_blobs WHERE thread_id = ?", (thread_id,))
+            conn.execute("DELETE FROM lg_checkpoint_writes WHERE thread_id = ?", (thread_id,))
+            conn.execute("COMMIT")
+        except Exception:
+            safe_rollback(conn)
+            raise
+        finally:
+            conn.close()
+
+    async def aget_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
+        return self.get_tuple(config)
+
+    async def alist(
+        self,
+        config: Optional[RunnableConfig],
+        *,
+        filter: Optional[dict[str, Any]] = None,
+        before: Optional[RunnableConfig] = None,
+        limit: Optional[int] = None,
+    ) -> AsyncIterator[CheckpointTuple]:
+        for item in self.list(config, filter=filter, before=before, limit=limit):
+            yield item
+
+    async def aput(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        return self.put(config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        return self.put_writes(config, writes, task_id, task_path)
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        return self.delete_thread(thread_id)
+
+    def get_next_version(self, current: Optional[str], channel: None) -> str:
+        if current is None:
+            current_v = 0
+        elif isinstance(current, int):
+            current_v = current
+        else:
+            current_v = int(str(current).split(".")[0])
+        next_v = current_v + 1
+        next_h = random.random()
+        return f"{next_v:032}.{next_h:016}"
+
+
+_CHECKPOINTER = SqliteSaver()
+
+
+def get_checkpointer() -> BaseCheckpointSaver:
+    """Return the process-wide checkpointer (swapped to PostgresSaver in Phase 5)."""
+    return _CHECKPOINTER

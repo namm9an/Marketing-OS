@@ -26,7 +26,6 @@ from typing import Any, Dict, List
 from app.core.config import settings
 from app.core.primitives import new_id
 from app.db import database
-from app.db.database import init_db
 from app.db.grounded_seed import seed_grounded_knowledge
 from app.eval.graders import CodeGrader, ModelGrader
 from app.eval.scenarios import (

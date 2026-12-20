@@ -10,6 +10,8 @@ Single source of truth for escalation decisions across workflow.py, chat.py, and
 import re
 from typing import Iterable, Optional, Tuple
 
+from app.core.security import clean_invisible_characters
+
 _HIGH_RISK_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     # Core 6 legal / regulatory / pricing-war triggers
     ("legal", re.compile(r"\blegal\b", re.I)),
@@ -52,7 +54,7 @@ def evaluate_governance(
     parts = [p for p in texts if p]
     if risks:
         parts.append(risks)
-    scan_text = " ".join(parts)
+    scan_text = clean_invisible_characters(" ".join(parts))
 
     for label, pattern in _HIGH_RISK_PATTERNS:
         if pattern.search(scan_text):

@@ -168,6 +168,73 @@ def readable_namespaces(agent_type: str, tenant_id: Optional[str] = None) -> Lis
 
 # --- Memories ----------------------------------------------------------------------
 
+def _encode_metadata(metadata: Optional[Dict[str, Any]]) -> str:
+    from app.services.llm_service import redact_credentials
+
+    if not metadata:
+        return "{}"
+    cleaned: Dict[str, Any] = {}
+    for k, v in metadata.items():
+        if v is None:
+            continue
+        cleaned[str(k)] = redact_credentials(v) if isinstance(v, str) else v
+    return json.dumps(cleaned, sort_keys=True)
+
+
+def _decode_memory_row(row) -> Dict[str, Any]:
+    out = dict(row)
+    raw = out.get("metadata_json") or "{}"
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except Exception:
+        parsed = {}
+    out["metadata"] = parsed if isinstance(parsed, dict) else {}
+    return out
+
+
+def _add_memory_conn(
+    conn,
+    namespace: str,
+    content: str,
+    *,
+    tier: str = "episodic",
+    provenance: str = "",
+    confidence: str = "medium",
+    source_turn_id: Optional[str] = None,
+    eff_tenant: str = "default",
+    user_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> str:
+    from app.services.llm_service import redact_credentials
+
+    validate_ns(namespace)
+    if tier not in TIERS:
+        raise ValueError(f"invalid tier: {tier!r}")
+    if not content or not isinstance(content, str) or not content.strip():
+        raise ValueError("memory content must be non-empty text")
+    mem_id = new_id()
+    conn.execute(
+        """
+        INSERT INTO memories
+            (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id, metadata_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            mem_id,
+            eff_tenant,
+            user_id,
+            namespace,
+            tier,
+            redact_credentials(content.strip()),
+            provenance,
+            confidence,
+            source_turn_id,
+            _encode_metadata(metadata),
+        ),
+    )
+    return mem_id
+
+
 @retry_on_locked()
 def add_memory(
     namespace: str,
@@ -178,44 +245,135 @@ def add_memory(
     source_turn_id: Optional[str] = None,
     tenant_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> str:
     from app.core.auth import get_current_actor
-    from app.services.llm_service import redact_credentials
 
     validate_ns(namespace)
     eff_tenant = _resolve_tenant(namespace=namespace, tenant_id=tenant_id)
     if user_id is None:
         _, user_id = get_current_actor()
-    if tier not in TIERS:
-        raise ValueError(f"invalid tier: {tier!r}")
-    if not content or not isinstance(content, str) or not content.strip():
-        raise ValueError("memory content must be non-empty text")
     init_db()
-    mem_id = new_id()
-    conn = get_connection()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            conn.execute(
-                """
-                INSERT INTO memories
-                    (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    mem_id,
-                    eff_tenant,
-                    user_id,
-                    namespace,
-                    tier,
-                    redact_credentials(content.strip()),
-                    provenance,
-                    confidence,
-                    source_turn_id,
-                ),
-            )
+        conn.execute("BEGIN IMMEDIATE")
+        mem_id = _add_memory_conn(
+            conn,
+            namespace,
+            content,
+            tier=tier,
+            provenance=provenance,
+            confidence=confidence,
+            source_turn_id=source_turn_id,
+            eff_tenant=eff_tenant,
+            user_id=user_id,
+            metadata=metadata,
+        )
+        conn.execute("COMMIT")
+        return mem_id
+    except Exception:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
-    return mem_id
+
+
+def add_standing_rule(
+    agent_type: str,
+    rule_text: str,
+    *,
+    persona_id: Optional[str] = None,
+    content_type: Optional[str] = None,
+    role: str = "user",
+    tenant_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    source_turn_id: Optional[str] = None,
+    conn=None,
+) -> str:
+    """Persist a user-authored persona/format standing voice rule in `agent:<agent_type>`."""
+    if role != "user":
+        raise ValueError("standing voice rules require role == 'user'")
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
+    namespace = agent_ns(agent_type, tenant_id=eff_tenant)
+    metadata: Dict[str, Any] = {"kind": "standing_rule"}
+    if persona_id:
+        metadata["persona_id"] = persona_id.strip().lower()
+    if content_type:
+        metadata["content_type"] = content_type.strip().lower()
+    if conn is not None:
+        return _add_memory_conn(
+            conn,
+            namespace,
+            rule_text,
+            tier="semantic",
+            provenance="user:standing_rule",
+            confidence="high",
+            source_turn_id=source_turn_id,
+            eff_tenant=eff_tenant,
+            user_id=user_id,
+            metadata=metadata,
+        )
+    return add_memory(
+        namespace,
+        rule_text,
+        tier="semantic",
+        provenance="user:standing_rule",
+        confidence="high",
+        source_turn_id=source_turn_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        metadata=metadata,
+    )
+
+
+def recall_persona_rules(
+    agent_type: str,
+    *,
+    persona_id: Optional[str] = None,
+    content_type: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    """Return user standing voice rules matching persona/format in `agent:<agent_type>`."""
+    eff_tenant = _resolve_tenant(tenant_id=tenant_id)
+    namespace = agent_ns(agent_type, tenant_id=eff_tenant)
+    validate_ns(namespace)
+    norm_persona = persona_id.strip().lower() if persona_id else None
+    norm_type = content_type.strip().lower() if content_type else None
+    init_db()
+    conn = get_connection()
+    try:
+        rows = [
+            _decode_memory_row(r)
+            for r in conn.execute(
+                "SELECT * FROM memories WHERE tenant_id = ? AND namespace = ? "
+                "ORDER BY created_at DESC LIMIT ?",
+                (eff_tenant, namespace, _MAX_SEARCH_CANDIDATES),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+    matched = []
+    for r in rows:
+        meta = r.get("metadata", {})
+        is_standing = meta.get("kind") == "standing_rule" or r.get("provenance") == "user:standing_rule"
+        if not is_standing:
+            continue
+        r_persona = meta.get("persona_id")
+        r_type = meta.get("content_type")
+        if r_persona and norm_persona and r_persona != norm_persona:
+            continue
+        if r_persona and not norm_persona:
+            continue
+        if r_type and norm_type and r_type != norm_type:
+            continue
+        specificity = (2 if (r_persona and r_persona == norm_persona) else 0) + (
+            1 if (r_type and r_type == norm_type) else 0
+        )
+        matched.append((specificity, r))
+    matched.sort(key=lambda pair: pair[0], reverse=True)
+    return [r for _, r in matched[:limit]]
 
 
 @retry_on_locked()
@@ -224,6 +382,8 @@ def search_memories(
     query: str = "",
     limit: int = 5,
     tenant_id: Optional[str] = None,
+    persona_id: Optional[str] = None,
+    content_type: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Recall within an explicit namespace list — callers pass readable_namespaces().
 
@@ -238,13 +398,15 @@ def search_memories(
         _resolve_tenant(namespace=ns, tenant_id=eff_tenant)
     init_db()
     terms = keywords(query) if query else []
+    norm_persona = persona_id.strip().lower() if persona_id else None
+    norm_type = content_type.strip().lower() if content_type else None
     placeholders = ",".join("?" * len(namespaces))
     conn = get_connection()
     conn.isolation_level = None
     try:
         if terms:
             candidates = [
-                dict(r)
+                _decode_memory_row(r)
                 for r in conn.execute(
                     f"""SELECT * FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
                         ORDER BY created_at DESC LIMIT ?""",
@@ -256,13 +418,17 @@ def search_memories(
             for r in candidates:
                 blob = r["content"]
                 hits = sum(1 for pat in term_patterns if pat.search(blob))
-                if hits > 0:
-                    scored.append(((hits, r["tier"] == "semantic"), r))
+                meta = r.get("metadata", {})
+                persona_hit = bool(norm_persona and meta.get("persona_id") == norm_persona)
+                format_hit = bool(norm_type and meta.get("content_type") == norm_type)
+                if hits > 0 or persona_hit or format_hit:
+                    meta_boost = (2 if persona_hit else 0) + (1 if format_hit else 0)
+                    scored.append(((hits + meta_boost, r["tier"] == "semantic"), r))
             scored.sort(key=lambda item: item[0], reverse=True)
             rows = [r for _, r in scored[:limit]]
         else:
             rows = [
-                dict(r)
+                _decode_memory_row(r)
                 for r in conn.execute(
                     f"""SELECT * FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
                         ORDER BY created_at DESC LIMIT ?""",
@@ -332,7 +498,7 @@ def get_memories(
         ).fetchall()
     finally:
         conn.close()
-    by_id = {r["id"]: dict(r) for r in rows}
+    by_id = {r["id"]: _decode_memory_row(r) for r in rows}
     return [by_id[m] for m in memory_ids if m in by_id]  # caller's order = relevance order
 
 
@@ -347,13 +513,17 @@ def promote_memory(
         raise ValueError(f"invalid tier: {tier!r}")
     eff_tenant = _resolve_tenant(tenant_id=tenant_id)
     init_db()
-    conn = get_connection()
+    conn = get_connection(isolation_level=None)
     try:
-        with conn:
-            conn.execute(
-                "UPDATE memories SET tier = ? WHERE id = ? AND tenant_id = ?",
-                (tier, memory_id, eff_tenant),
-            )
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE memories SET tier = ? WHERE id = ? AND tenant_id = ?",
+            (tier, memory_id, eff_tenant),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        safe_rollback(conn)
+        raise
     finally:
         conn.close()
 
@@ -370,7 +540,7 @@ def list_memories(
     conn = get_connection()
     try:
         return [
-            dict(r)
+            _decode_memory_row(r)
             for r in conn.execute(
                 "SELECT * FROM memories WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
                 (eff_tenant, namespace, limit),
@@ -549,7 +719,12 @@ def get_turns(
     for idx, r in enumerate(rows):
         turn = dict(r)
         turn["turn_number"] = start_num + idx
-        turn["recalled_ids"] = json.loads(turn["recalled_ids"] or "[]")
+        raw_recalled = turn.get("recalled_ids") or "[]"
+        try:
+            parsed = json.loads(raw_recalled)
+            turn["recalled_ids"] = parsed if isinstance(parsed, list) else []
+        except (ValueError, TypeError):
+            turn["recalled_ids"] = []
         out.append(turn)
     return out
 

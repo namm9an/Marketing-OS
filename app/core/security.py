@@ -18,9 +18,9 @@ from app.db.database import retry_on_locked, safe_rollback as _safe_rollback
 log = logging.getLogger(__name__)
 
 
-# Invisible and zero-width character regex
+# Invisible, zero-width, NUL, and hostile C0 control character regex (preserves \t, \n, \r)
 _INVISIBLE_CHARS_RE = re.compile(
-    r"[\u200B-\u200D\uFEFF\u00AD\u2060\u200E\u200F\u202A-\u202E\u180E\uFFF9-\uFFFB]"
+    r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u200B-\u200D\uFEFF\u00AD\u2060\u200E\u200F\u202A-\u202E\u180E\uFFF9-\uFFFB]"
 )
 
 # Adversarial prompt injection & system override patterns

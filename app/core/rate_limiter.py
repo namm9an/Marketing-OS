@@ -297,6 +297,9 @@ class RateLimiter:
         taking into account committed calls and active in-flight reservations across all workers.
         Returns (has_capacity, retry_after).
         """
+        if isinstance(required_units, bool) or int(required_units) <= 0:
+            return False, 1
+        required_units = int(required_units)
         t = time.time() if now is None else now
         day_start_ts, retry_after = get_pt_day_boundaries(t)
 
@@ -339,6 +342,9 @@ class RateLimiter:
         Serializes competing workers using SQLite BEGIN IMMEDIATE.
         Returns (allowed, reservation_id, retry_after).
         """
+        if isinstance(units, bool) or int(units) <= 0:
+            return False, None, 1
+        units = int(units)
         t = time.time() if now is None else now
         day_start_ts, retry_after = get_pt_day_boundaries(t)
 
@@ -466,6 +472,14 @@ class RateLimiter:
         Consume 'units' global Gemini-call credits (each internal call consumes 1).
         Respects active reservations. Does NOT deduplicate across multi-agent workflows.
         """
+        if isinstance(units, bool) or int(units) <= 0:
+            return RateLimitResult(
+                allowed=False,
+                notice="Invalid quota unit count",
+                retry_after=1,
+                limit_type="invalid_units",
+            )
+        units = int(units)
         t = time.time() if now is None else now
         day_start_ts, retry_after = get_pt_day_boundaries(t)
 

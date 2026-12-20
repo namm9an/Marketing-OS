@@ -13,7 +13,7 @@ import re
 import secrets
 import sqlite3
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
-from flask import Flask, request, jsonify, Response, g, stream_with_context
+from flask import Flask, request, jsonify, send_from_directory, Response, g, stream_with_context
 from flask_cors import CORS
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
@@ -33,11 +33,9 @@ from app.core.schemas import (
 from app.core.exceptions import (
     AppException,
     ConflictError,
-    ForbiddenError,
     GlobalQuotaExhaustedError,
     MakerCheckerError,
     NotFoundError,
-    RequestTimeoutError,
     RequestValidationError,
     UnsupportedMediaTypeError,
     UpstreamRateLimitError,
@@ -57,8 +55,6 @@ from app.core.auth import (
 )
 from app.core.security import (
     validate_prompt,
-    PayloadTooLargeError,
-    PromptInjectionError,
     MAX_PAYLOAD_BYTES,
     SessionStore,
     session_store,
@@ -66,12 +62,25 @@ from app.core.security import (
 )
 from app.core.rate_limiter import rate_limiter, RateLimiter
 from app.agents.base import AGENT_REGISTRY
+from app.agents.personas import PERSONA_PROFILES
+from app.core.social_schemas import (
+    ContentResumeRequestSchema,
+    ContentStudioRequestSchema,
+    SocialContentResponseSchema,
+)
 from app.graph.workflow import swarm_engine
 from app.graph.chat import run_chat
 from app.graph.triage import run_triage
 from app.graph.digest import run_digest, build_network
+from app.graph.social_content import (
+    QUALITY_BUDGETS,
+    get_thread_status as get_content_thread_status,
+    resume_social_content,
+    run_social_content,
+    stream_social_content,
+)
 from app.memory import store
-from app.db.database import count_decisions, get_all_decisions, get_decision, review_decision, get_connection
+from app.db.database import count_decisions, get_all_decisions, get_decision, review_decision
 
 
 class TrustedProxyFix:
@@ -111,7 +120,8 @@ class TrustedProxyFix:
 
 log = logging.getLogger(__name__)
 
-app = Flask(__name__, static_folder=None)
+FRONTEND_DIST = settings.BASE_DIR / "frontend" / "dist"
+app = Flask(__name__, static_folder=str(FRONTEND_DIST), static_url_path="")
 # Lower payload boundary from 16MB to 64KB
 app.config["MAX_CONTENT_LENGTH"] = MAX_PAYLOAD_BYTES  # 64 KB max payload limit
 CORS(app, origins=settings.get_allowed_origins(), supports_credentials=True)
@@ -128,7 +138,13 @@ if settings.TRUST_FORWARDED_FOR:
 SESSION_COOKIE = "auth_session"
 CSRF_COOKIE = "csrf_token"
 _OPEN_API_PATHS = {"/api/health", "/api/login", "/api/logout", "/api/me"}
-_HEAVY_READ_PATHS = {"/api/history", "/api/digest/network", "/api/memory", "/api/chat/threads"}
+_HEAVY_READ_PATHS = {
+    "/api/history",
+    "/api/digest/network",
+    "/api/memory",
+    "/api/chat/threads",
+    "/api/v1/content/personas",
+}
 _ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
@@ -382,6 +398,7 @@ def handle_unexpected_exception(error: Exception):
 _AI_MUTATING_PATHS = {
     "/api/run", "/api/chat", "/api/triage", "/api/digest",
     "/api/v1/runs", "/api/v1/chat", "/api/v1/triage", "/api/v1/digest",
+    "/api/v1/agents/social/content", "/api/v1/agents/social/content/stream",
 }
 
 
@@ -436,6 +453,9 @@ def _before_request():
         ) and path.endswith("/review"):
             if not has_permission(role, "review_decision"):
                 return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may review decisions.", 403)
+        if request.method == "POST" and path.startswith("/api/v1/content/") and path.endswith("/resume"):
+            if not has_permission(role, "review_decision"):
+                return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may resume escalated content.", 403)
 
 
 @app.teardown_request
@@ -739,18 +759,52 @@ def _dispatch_async_job(job_type: str, fn: Callable[[], Dict[str, Any]]) -> Tupl
     return body, 202, headers
 
 
+def _validate_social_options(opts: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not opts:
+        return opts
+    cleaned = dict(opts)
+    if cleaned.get("inline_briefs"):
+        briefs = []
+        for item in cleaned["inline_briefs"]:
+            b = dict(item)
+            if b.get("title"):
+                b["title"] = validate_prompt(b["title"], max_chars=200)
+            if b.get("content"):
+                b["content"] = validate_prompt(b["content"], max_chars=2000)
+            briefs.append(b)
+        cleaned["inline_briefs"] = briefs
+    if cleaned.get("standing_rules"):
+        cleaned["standing_rules"] = [validate_prompt(r, max_chars=1000) for r in cleaned["standing_rules"]]
+    if cleaned.get("custom_persona"):
+        cp = dict(cleaned["custom_persona"])
+        for field in ("label", "tone", "vocabulary_register", "cta_style"):
+            if isinstance(cp.get(field), str):
+                cp[field] = validate_prompt(cp[field], max_chars=500)
+        for list_field in ("anticipated_objections", "forbidden_phrases"):
+            if isinstance(cp.get(list_field), list):
+                cp[list_field] = [validate_prompt(x, max_chars=200) if isinstance(x, str) else x for x in cp[list_field]]
+        cleaned["custom_persona"] = cp
+    return cleaned
+
+
 def _execute_run(data: Dict[str, Any], *, allow_async: bool = False, validate_output: bool = False):
     goal = (data.get("goal") or "").strip()
     agent_type = (data.get("agent_type") or "branding").strip()
     provider = settings.DEFAULT_MODEL
     client_ip, _ = _get_client_context()
 
+    goal = validate_prompt(goal).strip()
     if not goal:
         raise RequestValidationError("Goal statement is required")
-    goal = validate_prompt(goal)
+    social_opts = _validate_social_options(data.get("social_options")) if data.get("social_options") is not None else None
 
     def _op():
-        quota_err = _enforce_quotas(fan_out=1)
+        fan_out = 1
+        if agent_type == "social" and data.get("social_options") is not None:
+            opts = data.get("social_options") or {}
+            qmode = opts.get("quality_mode") or "fast"
+            fan_out = int(QUALITY_BUDGETS.get(qmode, QUALITY_BUDGETS["fast"])["fan_out"])
+        quota_err = _enforce_quotas(fan_out=fan_out)
         if quota_err:
             return quota_err
 
@@ -773,6 +827,7 @@ def _execute_run(data: Dict[str, Any], *, allow_async: bool = False, validate_ou
                 target_industry=t_ind,
                 created_by=c_user,
                 created_by_user_id=c_uid,
+                social_options=social_opts,
             )
             if validate_output:
                 RunResponseSchema.model_validate(res)
@@ -789,7 +844,15 @@ def _execute_run(data: Dict[str, Any], *, allow_async: bool = False, validate_ou
             if res_id:
                 rate_limiter.release_reservation(res_id)
 
-    return _run_idempotent({"goal": goal, "agent_type": agent_type, "async": allow_async and _wants_async(data)}, _op)
+    return _run_idempotent(
+        {
+            "goal": goal,
+            "agent_type": agent_type,
+            "social_options": data.get("social_options"),
+            "async": allow_async and _wants_async(data),
+        },
+        _op,
+    )
 
 
 @app.route("/api/run", methods=["POST"])
@@ -1014,6 +1077,9 @@ def _execute_chat(data: Dict[str, Any], *, validate_output: bool = False):
                     target_industry=getattr(g, "target_industry", settings.TARGET_INDUSTRY),
                     created_by=getattr(g, "current_user", None),
                     created_by_user_id=getattr(g, "current_user_id", None),
+                    audience_persona=data.get("audience_persona"),
+                    content_type=data.get("content_type"),
+                    save_standing_rule=bool(data.get("save_standing_rule", False)),
                 )
             if validate_output:
                 ChatOutputSchema.model_validate(res)
@@ -1209,16 +1275,212 @@ def api_v1_job_events(job_id):
     )
 
 
-@app.get("/")
-def service_info():
-    return jsonify({"service": settings.PROJECT_NAME, "health": "/api/health"})
+@app.route("/api/v1/content/personas", methods=["GET"])
+def api_v1_content_personas():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    rules_by_persona: Dict[str, Any] = {}
+    for pid in PERSONA_PROFILES:
+        rules = store.recall_persona_rules("social", persona_id=pid, tenant_id=tid, limit=20)
+        rules_by_persona[pid] = [
+            {"id": r["id"], "content": r["content"], "metadata": r.get("metadata", {})}
+            for r in rules
+        ]
+    global_rules = [
+        {"id": r["id"], "content": r["content"], "metadata": r.get("metadata", {})}
+        for r in store.recall_persona_rules("social", tenant_id=tid, limit=20)
+    ]
+    return jsonify({
+        "success": True,
+        "personas": {pid: p.model_dump() for pid, p in PERSONA_PROFILES.items()},
+        "standing_rules_by_persona": rules_by_persona,
+        "global_standing_rules": global_rules,
+    })
+
+
+def _social_content_kwargs(data: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "content_type": data["content_type"],
+        "audience_persona": data["audience_persona"],
+        "custom_persona": data.get("custom_persona"),
+        "quality_mode": data["quality_mode"],
+        "hitl_mode": data["hitl_mode"],
+        "thread_id": data.get("thread_id"),
+        "provider": settings.DEFAULT_MODEL,
+        "request_id": getattr(g, "request_id", None),
+        "tenant_id": getattr(g, "tenant_id", DEFAULT_TENANT_ID),
+        "target_org": getattr(g, "target_org", settings.TARGET_ORGANIZATION),
+        "target_industry": getattr(g, "target_industry", settings.TARGET_INDUSTRY),
+        "created_by": getattr(g, "current_user", None),
+        "created_by_user_id": getattr(g, "current_user_id", None),
+        "voice_rules": data.get("voice_rules"),
+        "inline_briefs": data.get("inline_briefs") or [],
+        "include_cross_agent_lenses": data.get("include_cross_agent_lenses") or [],
+        "standing_rules": data.get("standing_rules") or [],
+        "save_standing_rules": bool(data.get("save_standing_rules", False)),
+    }
+
+
+@app.route("/api/v1/agents/social/content", methods=["POST"])
+def api_v1_social_content():
+    data = _request_data(ContentStudioRequestSchema)
+    goal = validate_prompt(data["goal"]).strip()
+    if not goal:
+        raise RequestValidationError("Goal statement is required")
+    validated_opts = _validate_social_options({
+        "inline_briefs": data.get("inline_briefs"),
+        "standing_rules": data.get("standing_rules"),
+        "custom_persona": data.get("custom_persona"),
+    }) or {}
+    data = {**data, **validated_opts}
+    quality_mode = data["quality_mode"]
+    fan_out = int(QUALITY_BUDGETS[quality_mode]["fan_out"])
+
+    def _op():
+        quota_err = _enforce_quotas(fan_out=fan_out)
+        if quota_err:
+            return quota_err
+        kwargs = _social_content_kwargs(data)
+
+        def _work():
+            res = run_social_content(goal, **kwargs)
+            SocialContentResponseSchema.model_validate(res)
+            return res
+
+        if _wants_async(data):
+            return _dispatch_async_job("social_content", _work)
+        try:
+            with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
+                return _work(), 200, {}
+        except ValueError as e:
+            raise RequestValidationError(str(e)) from None
+        finally:
+            res_id = getattr(g, "quota_reservation_id", None)
+            if res_id:
+                rate_limiter.release_reservation(res_id)
+
+    return _run_idempotent({**data, "goal": goal}, _op)
+
+
+@app.route("/api/v1/agents/social/content/stream", methods=["POST"])
+def api_v1_social_content_stream():
+    from app.services.llm_service import quota_reservation_scope
+
+    data = _request_data(ContentStudioRequestSchema)
+    goal = validate_prompt(data["goal"]).strip()
+    if not goal:
+        raise RequestValidationError("Goal statement is required")
+    validated_opts = _validate_social_options({
+        "inline_briefs": data.get("inline_briefs"),
+        "standing_rules": data.get("standing_rules"),
+        "custom_persona": data.get("custom_persona"),
+    }) or {}
+    data = {**data, **validated_opts}
+    fan_out = int(QUALITY_BUDGETS[data["quality_mode"]]["fan_out"])
+    quota_err = _enforce_quotas(fan_out=fan_out)
+    if quota_err:
+        return quota_err
+
+    kwargs = _social_content_kwargs(data)
+    res_id = getattr(g, "quota_reservation_id", None)
+    g.quota_reservation_id = None
+
+    def _gen():
+        try:
+            with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS), quota_reservation_scope(res_id):
+                yield ": keepalive\n\n"
+                yield from stream_social_content(goal, **kwargs)
+        finally:
+            if res_id:
+                rate_limiter.release_reservation(res_id)
+
+    return Response(
+        stream_with_context(_gen()),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-store, private",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.route("/api/v1/content/<thread_id>/resume", methods=["POST"])
+def api_v1_content_resume(thread_id):
+    data = _request_data(ContentResumeRequestSchema)
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    reviewer = getattr(g, "current_user", None)
+    reviewer_uid = getattr(g, "current_user_id", None)
+
+    st = get_content_thread_status(tid, thread_id)
+    if not st["exists"]:
+        raise NotFoundError("unknown content thread")
+    if not st["interrupted"]:
+        raise ConflictError("content thread is not awaiting human review")
+
+    same_uid = bool(reviewer_uid and st["created_by_user_id"] and reviewer_uid == st["created_by_user_id"])
+    same_name = bool(reviewer and st["created_by"] and reviewer.strip().lower() == st["created_by"].strip().lower())
+    if data["approved"] and (same_uid or same_name):
+        raise MakerCheckerError("Maker-checker violation: creators cannot self-approve their own escalated content.")
+
+    if data["feedback"]:
+        data["feedback"] = validate_prompt(data["feedback"])
+    quota_err = _enforce_quotas(fan_out=2)
+    if quota_err:
+        return quota_err
+
+    try:
+        with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
+            res = resume_social_content(
+                thread_id,
+                approved=bool(data["approved"]),
+                feedback=data["feedback"],
+                max_extra_revisions=int(data["max_extra_revisions"]),
+                tenant_id=tid,
+                reviewer=reviewer,
+                reviewer_user_id=reviewer_uid,
+                request_id=getattr(g, "request_id", None),
+            )
+        return jsonify(res), 200
+    except LookupError as err:
+        raise NotFoundError(str(err)) from None
+    except RuntimeError as err:
+        raise ConflictError(str(err)) from None
+    finally:
+        res_id = getattr(g, "quota_reservation_id", None)
+        if res_id:
+            rate_limiter.release_reservation(res_id)
+
+
+@app.route("/")
+@app.route("/console", strict_slashes=False)
+@app.route("/console/<path:route>")
+def serve_spa(route=""):
+    if (FRONTEND_DIST / "index.html").is_file():
+        return send_from_directory(str(FRONTEND_DIST), "index.html")
+    return "Marketing OS v2.0 Server Running. Build frontend with 'npm run build' inside frontend/."
 
 
 @app.errorhandler(404)
 def serve_not_found(error):
     if request.path.startswith("/api/"):
         return _error_response("not_found", "API endpoint not found", 404)
-    return error
+    # Render the client fallback only for browser document requests.
+    path = request.path.strip("/")
+    if (
+        request.method not in {"GET", "HEAD"}
+        or path.partition("/")[0] in {"api", "assets", "examples", "showcase"}
+        or "." in path.rpartition("/")[2]
+        or not (FRONTEND_DIST / "index.html").is_file()
+    ):
+        return error
+
+    is_document = any(media == "text/html" and quality > 0 for media, quality in request.accept_mimetypes)
+    if is_document:
+        response = send_from_directory(str(FRONTEND_DIST), "index.html", conditional=False)
+        response.status_code = 404
+    else:
+        response = error.get_response()
+    response.vary.add("Accept")
+    return response
 
 
 if __name__ == "__main__":

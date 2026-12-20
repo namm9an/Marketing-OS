@@ -157,7 +157,8 @@ class IdempotencyStore:
         try:
             self._complete_db(tenant_id, user_scope, route_key, idem_key, status_code, encoded)
         except sqlite3.Error:
-            log.exception("Idempotency complete failed; response will still be returned to caller")
+            log.exception("Idempotency complete failed; aborting in_progress lock and returning response")
+            self.abort(tenant_id, user_scope, route_key, idem_key)
 
     @retry_on_locked()
     def _abort_db(self, tenant_id: str, user_scope: str, route_key: str, idem_key: str) -> None:

@@ -21,7 +21,7 @@ def is_valid_corpus_content(text: str, min_len: int = 40) -> bool:
 
 
 def is_grounded_source(creator, source_url) -> bool:
-    if creator != "grounded_crawler" or not isinstance(source_url, str):
+    if creator not in ("grounded_crawler", "verified_internal") or not isinstance(source_url, str):
         return False
     if not source_url or any(ch.isspace() or ord(ch) < 32 for ch in source_url):
         return False

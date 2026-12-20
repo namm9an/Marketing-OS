@@ -91,6 +91,10 @@ class ChatState(TypedDict, total=False):
     target_industry: Optional[str]
     created_by: Optional[str]
     created_by_user_id: Optional[str]
+    audience_persona: Optional[str]
+    content_type: Optional[str]
+    save_standing_rule: Optional[bool]
+    persona_rules: List[Dict[str, Any]]
     notice: Optional[str]
     telemetry: Dict[str, Any]
     user_turn_id: str
@@ -252,6 +256,16 @@ def _recall(state: ChatState) -> Dict[str, Any]:
         "history": history,
         **recall_for(state["agent_type"], state["message"], tenant_id=tid, target_org=state.get("target_org")),
     }
+    if state["agent_type"] == "social":
+        out["persona_rules"] = store.recall_persona_rules(
+            "social",
+            persona_id=state.get("audience_persona"),
+            content_type=state.get("content_type"),
+            tenant_id=tid,
+            limit=8,
+        )
+    else:
+        out["persona_rules"] = []
     if not state.get("_defer_persist"):
         out["user_turn_id"] = store.add_turn(state["thread_id"], "user", state["message"], tenant_id=tid)
     return out
@@ -287,6 +301,17 @@ def _respond(state: ChatState, config: Optional[RunnableConfig] = None) -> Dict[
         target_org=state.get("target_org"),
         target_industry=state.get("target_industry"),
     )
+    if agent_type == "social" and (state.get("audience_persona") or state.get("persona_rules")):
+        from app.agents.personas import render_persona_directive, resolve_persona
+
+        rule_texts = [r["content"] for r in (state.get("persona_rules") or []) if r.get("content")]
+        if state.get("audience_persona"):
+            p_profile = resolve_persona(state["audience_persona"])
+            persona += "\n" + render_persona_directive(p_profile, standing_rules=rule_texts)
+        elif rule_texts:
+            persona += "\nStanding user voice rules:\n" + "\n".join(f"- {r}" for r in rule_texts)
+        if state.get("content_type"):
+            persona += f"\nTarget deliverable format: {state['content_type']}"
     user_prompt = (
         f"{_memory_block(state.get('memories', []))}\n\n"
         f"{_facts_block(state.get('facts', []))}\n"
@@ -453,6 +478,9 @@ def _commit_chat_turn(
     eff_tenant: str,
     eff_created_by: Optional[str],
     eff_created_uid: Optional[str],
+    audience_persona: Optional[str] = None,
+    content_type: Optional[str] = None,
+    save_standing_rule: bool = False,
 ) -> Dict[str, Any]:
     """Commit new thread (if any), user/agent turns, memory admission, and decision+result_json atomically."""
     init_db()
@@ -472,6 +500,19 @@ def _commit_chat_turn(
             eff_tenant=eff_tenant,
             user_id=eff_created_uid,
         )
+        if save_standing_rule and agent_type == "social":
+            rule_id = store.add_standing_rule(
+                "social",
+                message,
+                persona_id=audience_persona,
+                content_type=content_type,
+                role="user",
+                tenant_id=eff_tenant,
+                user_id=eff_created_uid,
+                source_turn_id=user_turn_id,
+                conn=conn,
+            )
+            verdict = {**verdict, "standing_rule_id": rule_id}
         res = {**res_template, "memory": verdict}
         save_decision_conn(
             conn,
@@ -514,6 +555,9 @@ def run_chat(
     target_industry: Optional[str] = None,
     created_by: Optional[str] = None,
     created_by_user_id: Optional[str] = None,
+    audience_persona: Optional[str] = None,
+    content_type: Optional[str] = None,
+    save_standing_rule: bool = False,
 ) -> Dict[str, Any]:
     """One conversational turn with one agent. Creates the thread on first message."""
     from app.core.auth import resolve_execution_scope
@@ -565,6 +609,9 @@ def run_chat(
             "target_industry": eff_industry,
             "created_by": eff_created_by,
             "created_by_user_id": eff_created_uid,
+            "audience_persona": audience_persona,
+            "content_type": content_type,
+            "save_standing_rule": bool(save_standing_rule),
             "_defer_persist": True,
             "_new_thread": is_new_thread,
         }, config=config)
@@ -628,6 +675,9 @@ def run_chat(
             eff_tenant=eff_tenant,
             eff_created_by=eff_created_by,
             eff_created_uid=eff_created_uid,
+            audience_persona=audience_persona,
+            content_type=content_type,
+            save_standing_rule=bool(save_standing_rule),
         )
     except Exception as db_err:
         raise PersistenceError("Could not persist the chat turn") from db_err
