@@ -1,6 +1,7 @@
 """Install the bundled source observations without replacing operator data."""
 
 import json
+import logging
 from contextlib import closing
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from app.db.backend import conn_dialect, is_postgres
 from app.db.database import get_connection, init_db, retry_on_locked
 from app.db.embeddings import embed_text, format_pgvector
 from app.memory.graph import replace_corpus_edges
+
+log = logging.getLogger(__name__)
 
 STARTER_SOURCES = Path(__file__).resolve().parents[1] / "data" / "starter_sources.json"
 STARTER_PREFIX = "starter:"
@@ -57,6 +60,21 @@ def seed_grounded_knowledge(*, only_if_empty: bool = False):
     """Refresh managed sources. On startup, skip a starter set that already matches."""
     rows = _read_starter_sources()
     init_db()
+    # Skip outbound Postgres embedding HTTP calls when startup finds the managed starter corpus intact.
+    if only_if_empty and is_postgres():
+        with closing(get_connection()) as conn:
+            existing_ids = set()
+            for identifier, organization, knowledge_class, url, content in conn.execute(
+                "SELECT id, organization, knowledge_class, source_url, content FROM knowledge_units WHERE enriched_by = ?",
+                (SOURCE_CREATOR,),
+            ):
+                legacy_prefix = LEGACY_CONTENT_PREFIXES.get(knowledge_class)
+                legacy_template = len(identifier) == 32 and legacy_prefix and content.startswith(legacy_prefix)
+                legacy_hash = identifier == _source_key(organization, knowledge_class, url, content)
+                if identifier.startswith(STARTER_PREFIX) or legacy_hash or legacy_template:
+                    existing_ids.add(identifier)
+            if existing_ids == rows.keys():
+                return
     # Precompute embeddings outside any DB transaction so external HTTP never blocks PG locks.
     precomputed_vecs = {}
     if is_postgres():
@@ -99,8 +117,11 @@ def seed_grounded_knowledge(*, only_if_empty: bool = False):
                 rows.values(),
             )
         edges = replace_corpus_edges(conn)
-    print(f"[+] Installed {len(rows)} starter observations with {edges} corpus graph edges.")
+    log.info("Installed %d starter observations with %d corpus graph edges.", len(rows), edges)
 
 
 if __name__ == "__main__":
+    from app.core.logging import configure_logging
+
+    configure_logging()
     seed_grounded_knowledge()

@@ -19,6 +19,7 @@ cited source — that is what keeps the "100% grounded" claim honest.
 import json
 import logging
 import operator
+import time
 from collections import defaultdict
 from typing import TypedDict, List, Dict, Any, Annotated, Optional
 
@@ -27,6 +28,8 @@ from langgraph.graph import StateGraph, START, END
 
 from app.core.config import settings
 from app.agents.base import ACTIVE_AGENTS, DEFAULT_PROVIDER, run_agent, _strip_code_fence
+from app.core.metrics import metrics_registry
+from app.core.otel import capture_context, current_trace_id, otel_context_scope
 from app.core.primitives import now_iso, new_id
 from app.core.schemas import DigestSchema
 from app.core.evidence_capture import observe_retrieval
@@ -35,6 +38,7 @@ from app.core.grounding_verifier import verify_grounding
 from app.core.telemetry import provider_metrics, aggregate_metrics
 from app.db.database import get_competitor_facts
 from app.memory.graph import shared_sku_links
+from app.services.langfuse_service import build_tracing_callbacks
 from app.services.llm_service import LLMService, current_quota_reservation, llm_api_key_scope, runtime_from_config
 
 log = logging.getLogger(__name__)
@@ -96,6 +100,7 @@ class DigestState(TypedDict, total=False):
     target_industry: Optional[str]
     notice: Optional[str]
     telemetry: Dict[str, Any]
+    retrieval_ms: float
     grounding: Dict[str, Any]
     facts: List[Dict[str, Any]]
     briefs: Annotated[List[Dict[str, Any]], operator.add]  # 5 parallel writers
@@ -107,15 +112,17 @@ class DigestState(TypedDict, total=False):
 
 # --- Nodes -----------------------------------------------------------------------
 
-def _load_facts(state: DigestState) -> Dict[str, Any]:
+def _load_facts(state: DigestState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Competitor Movement Filter — rival facts only, internal enterprise noise excluded."""
-    facts = get_competitor_facts(
-        target_org=state.get("target_org"),
-        tenant_id=state.get("tenant_id"),
-    )
-    observe_retrieval("digest", "competitor_digest", facts)
-    log.info(f"[Digest] loaded {len(facts)} grounded competitor facts")
-    return {"facts": facts}
+    with otel_context_scope(config, span_name="digest.load_facts"):
+        t0 = time.perf_counter()
+        facts = get_competitor_facts(
+            target_org=state.get("target_org"),
+            tenant_id=state.get("tenant_id"),
+        )
+        observe_retrieval("digest", "competitor_digest", facts)
+        log.info(f"[Digest] loaded {len(facts)} grounded competitor facts")
+        return {"facts": facts, "retrieval_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
 
 def _make_digest_worker(agent_type: str):
@@ -123,41 +130,42 @@ def _make_digest_worker(agent_type: str):
     def worker(state: DigestState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
         from app.core.auth import get_current_target_org
 
-        lens = _DIGEST_LENS[agent_type]
-        org = state.get("target_org") or get_current_target_org()
-        req_id, res_id = runtime_from_config(config)
-        goal = (
-            f"WEEKLY COMPETITOR DIGEST. Review only the competitor evidence below and report "
-            f"{lens}. Focus exclusively on rival movements — do not describe {org}'s own "
-            f"activity. Be specific and name the competitors you are drawing from."
-        )
-        parsed = run_agent(
-            agent_type,
-            goal,
-            provider=state.get("provider", DEFAULT_PROVIDER),
-            extra_context=_facts_block(state.get("facts", [])),
-            request_id=req_id or state.get("request_id"),
-            reservation_id=res_id,
-            tenant_id=state.get("tenant_id"),
-            target_org=org,
-            target_industry=state.get("target_industry"),
-        )
-        brief_data = {
-            "agent": agent_type,
-            "metrics": provider_metrics(parsed),
-            "headline": parsed.get("selected_option", ""),
-            "finding": parsed.get("statement", ""),
-            "rationale": parsed.get("rationale", ""),
-            "risks": parsed.get("risks", ""),
-            "confidence": parsed.get("confidence", "High"),
-            "evidence_ids": parsed.get("evidence_ids", []),
-            "invalid_evidence_ids_count": parsed.get("invalid_evidence_ids_count", 0),
-            "unsupported_claims_count": parsed.get("unsupported_claims_count", 0),
-            "grounding": parsed.get("grounding", {}),
-        }
-        if parsed.get("notice"):
-            brief_data["notice"] = parsed["notice"]
-        return {"briefs": [brief_data]}
+        with otel_context_scope(config, span_name=f"digest.{agent_type}", attributes={"assay.agent": agent_type}):
+            lens = _DIGEST_LENS[agent_type]
+            org = state.get("target_org") or get_current_target_org()
+            req_id, res_id = runtime_from_config(config)
+            goal = (
+                f"WEEKLY COMPETITOR DIGEST. Review only the competitor evidence below and report "
+                f"{lens}. Focus exclusively on rival movements — do not describe {org}'s own "
+                f"activity. Be specific and name the competitors you are drawing from."
+            )
+            parsed = run_agent(
+                agent_type,
+                goal,
+                provider=state.get("provider", DEFAULT_PROVIDER),
+                extra_context=_facts_block(state.get("facts", [])),
+                request_id=req_id or state.get("request_id"),
+                reservation_id=res_id,
+                tenant_id=state.get("tenant_id"),
+                target_org=org,
+                target_industry=state.get("target_industry"),
+            )
+            brief_data = {
+                "agent": agent_type,
+                "metrics": provider_metrics(parsed),
+                "headline": parsed.get("selected_option", ""),
+                "finding": parsed.get("statement", ""),
+                "rationale": parsed.get("rationale", ""),
+                "risks": parsed.get("risks", ""),
+                "confidence": parsed.get("confidence", "High"),
+                "evidence_ids": parsed.get("evidence_ids", []),
+                "invalid_evidence_ids_count": parsed.get("invalid_evidence_ids_count", 0),
+                "unsupported_claims_count": parsed.get("unsupported_claims_count", 0),
+                "grounding": parsed.get("grounding", {}),
+            }
+            if parsed.get("notice"):
+                brief_data["notice"] = parsed["notice"]
+            return {"briefs": [brief_data]}
     worker.__name__ = f"digest_{agent_type}"
     return worker
 
@@ -217,57 +225,58 @@ def _fallback_digest(state: DigestState, notice: Optional[str] = None) -> Dict[s
 
 
 def _synthesize(state: DigestState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
-    briefs = state.get("briefs", [])
-    briefs_block = "\n\n".join(
-        f"[{b['agent'].upper()} AGENT] {b['headline']}\nFinding: {b['finding']}\nRationale: {b['rationale']}"
-        for b in briefs
-    )
-    user_prompt = (
-        f"COMPETITOR EVIDENCE:\n{_facts_block(state.get('facts', []))}\n\n"
-        f"SPECIALIST AGENT BRIEFS:\n{briefs_block}\n\nProduce the CMO digest."
-    )
-    req_id, res_id = runtime_from_config(config)
-    result = LLMService.generate(
-        system_prompt=_synth_prompt(state.get("target_org"), state.get("target_industry")),
-        user_prompt=user_prompt,
-        provider=state.get("provider", DEFAULT_PROVIDER),
-        request_id=req_id or state.get("request_id"),
-        reservation_id=res_id,
-        max_tokens=1600,
-        response_schema=DigestSchema,
-    )
-    notice = result.get("notice")
-    if result.get("source") == "mock":
-        return {
-            **_fallback_digest(state, notice=notice),
-            "telemetry": provider_metrics(result),
-            "grounding": {
-                "grounded": True,
-                "checked": 0,
-                "unsupported": [],
-                "unsupported_count": 0,
-                "vacuous": True,
-                "skipped": "mock",
-            },
-        }
-    try:
-        parsed = json.loads(_strip_code_fence(result["text"]))
-        data = DigestSchema(**parsed).model_dump()
-    except (ValueError, TypeError, KeyError, IndexError):
-        raise UpstreamProviderError("Model output did not satisfy the digest schema") from None
-    synth_text = "\n".join(
-        [
-            data.get("headline", ""),
-            data.get("executive_summary", ""),
-            *data.get("competitor_movements", []),
-            *data.get("recommended_actions", []),
-        ]
-    )
-    data["grounding"] = verify_grounding(synth_text, state.get("facts", []))
-    data["telemetry"] = provider_metrics(result)
-    if notice:
-        data["notice"] = notice
-    return data
+    with otel_context_scope(config, span_name="digest.synthesize"):
+        briefs = state.get("briefs", [])
+        briefs_block = "\n\n".join(
+            f"[{b['agent'].upper()} AGENT] {b['headline']}\nFinding: {b['finding']}\nRationale: {b['rationale']}"
+            for b in briefs
+        )
+        user_prompt = (
+            f"COMPETITOR EVIDENCE:\n{_facts_block(state.get('facts', []))}\n\n"
+            f"SPECIALIST AGENT BRIEFS:\n{briefs_block}\n\nProduce the CMO digest."
+        )
+        req_id, res_id = runtime_from_config(config)
+        result = LLMService.generate(
+            system_prompt=_synth_prompt(state.get("target_org"), state.get("target_industry")),
+            user_prompt=user_prompt,
+            provider=state.get("provider", DEFAULT_PROVIDER),
+            request_id=req_id or state.get("request_id"),
+            reservation_id=res_id,
+            max_tokens=1600,
+            response_schema=DigestSchema,
+        )
+        notice = result.get("notice")
+        if result.get("source") == "mock":
+            return {
+                **_fallback_digest(state, notice=notice),
+                "telemetry": provider_metrics(result),
+                "grounding": {
+                    "grounded": True,
+                    "checked": 0,
+                    "unsupported": [],
+                    "unsupported_count": 0,
+                    "vacuous": True,
+                    "skipped": "mock",
+                },
+            }
+        try:
+            parsed = json.loads(_strip_code_fence(result["text"]))
+            data = DigestSchema(**parsed).model_dump()
+        except (ValueError, TypeError, KeyError, IndexError):
+            raise UpstreamProviderError("Model output did not satisfy the digest schema") from None
+        synth_text = "\n".join(
+            [
+                data.get("headline", ""),
+                data.get("executive_summary", ""),
+                *data.get("competitor_movements", []),
+                *data.get("recommended_actions", []),
+            ]
+        )
+        data["grounding"] = verify_grounding(synth_text, state.get("facts", []))
+        data["telemetry"] = provider_metrics(result)
+        if notice:
+            data["notice"] = notice
+        return data
 
 
 def _build_digest_graph():
@@ -374,12 +383,23 @@ def run_digest(
         target_industry=target_industry,
     )
     req_id = request_id or new_id()
-    config = {
+    active_trace = current_trace_id()
+    config: Dict[str, Any] = {
         "configurable": {
             "request_id": req_id,
             "reservation_id": current_quota_reservation(),
+            "otel_context": capture_context(),
         }
     }
+    callbacks = build_tracing_callbacks(
+        request_id=req_id,
+        trace_id=active_trace,
+        graph_name="digest",
+        tenant_id=eff_tenant,
+    )
+    if callbacks:
+        config["callbacks"] = callbacks
+    t0 = time.perf_counter()
     with llm_api_key_scope(api_key):
         final = _DIGEST_GRAPH.invoke({
             "provider": provider,
@@ -389,11 +409,16 @@ def run_digest(
             "target_org": eff_org,
             "target_industry": eff_industry,
         }, config=config)
+    wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     network = build_network(target_org=eff_org, tenant_id=eff_tenant, facts=final.get("facts"))
     briefs = sorted(final.get("briefs", []), key=lambda b: b["agent"])
     telemetry = aggregate_metrics(
         [b.get("metrics", provider_metrics({})) for b in briefs]
-        + [provider_metrics(final.get("telemetry", {}))]
+        + [provider_metrics(final.get("telemetry", {}))],
+        wall_ms=wall_ms,
+        retrieval_ms=final.get("retrieval_ms", 0.0),
+        request_id=req_id,
+        trace_id=active_trace,
     )
     synth_grounding = dict(
         final.get(
@@ -411,6 +436,12 @@ def run_digest(
         "total_unsupported_claims_count": total_unsupported,
         "grounded": bool(synth_grounding.get("grounded", True)) and worker_invalid == 0 and worker_unsupported == 0,
     }
+    if not synth_grounding.get("skipped") and not synth_grounding.get("vacuous"):
+        metrics_registry.record_grounding(
+            "digest",
+            grounded=digest_grounding["grounded"],
+            rejected_claims=total_unsupported + worker_invalid,
+        )
     res = {
         "success": True,
         "generated_at": now_iso(),

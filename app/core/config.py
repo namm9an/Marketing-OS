@@ -128,10 +128,33 @@ class Settings(BaseSettings):
         description="Time window in seconds for failed login rate limiting",
     )
 
-    # LangFuse Observability Settings
-    LANGFUSE_PUBLIC_KEY: str = Field(default="", description="LangFuse public key")
-    LANGFUSE_SECRET_KEY: str = Field(default="", description="LangFuse secret key")
+    # LangFuse & LangSmith Observability Settings
+    LANGFUSE_PUBLIC_KEY: str = Field(default="", repr=False, description="LangFuse public key")
+    LANGFUSE_SECRET_KEY: str = Field(default="", repr=False, description="LangFuse secret key")
     LANGFUSE_HOST: str = Field(default="https://cloud.langfuse.com", description="LangFuse host endpoint")
+    LANGSMITH_TRACING: bool = Field(default=False, description="Enable LangSmith tracing callbacks")
+    LANGSMITH_API_KEY: str = Field(default="", repr=False, description="LangSmith API key")
+    LANGSMITH_PROJECT: str = Field(default="marketing-os", description="LangSmith project name")
+    LANGSMITH_ENDPOINT: str = Field(default="https://api.smith.langchain.com", description="LangSmith endpoint")
+
+    # Structured Logging, OpenTelemetry & Metrics Settings
+    LOG_LEVEL: str = Field(default="INFO", description="Root structured log level")
+    OTEL_ENABLED: bool = Field(default=True, description="Enable OpenTelemetry tracing spans")
+    OTEL_SERVICE_NAME: str = Field(default="assay-api", description="OpenTelemetry service.name attribute")
+    OTEL_EXPORTER_OTLP_ENDPOINT: str = Field(
+        default="",
+        description="OTLP HTTP exporter endpoint; empty keeps tracing local-only with zero outbound calls",
+    )
+    OTEL_EXPORTER_OTLP_HEADERS: str = Field(
+        default="",
+        repr=False,
+        description="Optional comma-separated k=v headers for OTLP HTTP exporter",
+    )
+    METRICS_AUTH_TOKEN: str = Field(
+        default="",
+        repr=False,
+        description="Optional Bearer token protecting /metrics; when unset, loopback or admin session required",
+    )
 
     # Database: DB_PATH is the SQLite fallback; DATABASE_URL enables PostgreSQL + pgvector
     DB_PATH: Path = Field(default=DEFAULT_DB_PATH, description="SQLite database path")

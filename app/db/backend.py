@@ -14,6 +14,7 @@ import threading
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 from app.core.config import settings
+from app.core.otel import start_db_span
 
 log = logging.getLogger(__name__)
 
@@ -260,21 +261,25 @@ class PgConnectionAdapter:
     def execute(self, sql: str, params: Optional[Sequence[Any]] = None) -> PgCursorAdapter:
         upper = sql.strip().upper().rstrip(";").strip()
         if upper == "COMMIT":
-            self._conn.commit()
+            with start_db_span("postgresql", "COMMIT"):
+                self._conn.commit()
             return PgCursorAdapter(self._conn.cursor())
         if upper == "ROLLBACK":
-            self._conn.rollback()
+            with start_db_span("postgresql", "ROLLBACK"):
+                self._conn.rollback()
             return PgCursorAdapter(self._conn.cursor())
         cur = self._conn.cursor(row_factory=_hybrid_row_factory)
-        if params is None:
-            cur.execute(self._prepare(sql))
-        else:
-            cur.execute(self._prepare(sql), tuple(params))
+        with start_db_span("postgresql", sql):
+            if params is None:
+                cur.execute(self._prepare(sql))
+            else:
+                cur.execute(self._prepare(sql), tuple(params))
         return PgCursorAdapter(cur)
 
     def executemany(self, sql: str, seq_of_params: Iterable[Sequence[Any]]) -> PgCursorAdapter:
         cur = self._conn.cursor(row_factory=_hybrid_row_factory)
-        cur.executemany(self._prepare(sql), seq_of_params)
+        with start_db_span("postgresql", sql):
+            cur.executemany(self._prepare(sql), seq_of_params)
         return PgCursorAdapter(cur)
 
     def commit(self) -> None:

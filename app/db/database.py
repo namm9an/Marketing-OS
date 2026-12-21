@@ -214,6 +214,9 @@ CREATE TABLE IF NOT EXISTS decisions (
     fallback_used INTEGER DEFAULT 0,
     evidence_ids TEXT DEFAULT '[]',
     invalid_evidence_ids_count INTEGER DEFAULT 0,
+    request_id TEXT,
+    trace_id TEXT,
+    cost_usd REAL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_decisions_created ON decisions(created_at DESC);
@@ -621,6 +624,9 @@ def init_db(force: bool = False):
                     "fallback_used": "INTEGER DEFAULT 0",
                     "evidence_ids": "TEXT DEFAULT '[]'",
                     "invalid_evidence_ids_count": "INTEGER DEFAULT 0",
+                    "request_id": "TEXT",
+                    "trace_id": "TEXT",
+                    "cost_usd": "REAL",
                 }
                 for col, col_type in telemetry_cols.items():
                     if col not in existing_cols:
@@ -678,6 +684,8 @@ def init_db(force: bool = False):
                     "ON edges(tenant_id, src, rel, dst, namespace)"
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_tenant_created ON decisions(tenant_id, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_tenant_request_id ON decisions(tenant_id, request_id) WHERE request_id IS NOT NULL")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_tenant_trace_id ON decisions(tenant_id, trace_id) WHERE trace_id IS NOT NULL")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_tenant_decision ON decision_reviews(tenant_id, decision_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_tenant_user ON sessions(tenant_id, user_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_ku_tenant ON knowledge_units(tenant_id, created_at DESC)")
@@ -750,12 +758,16 @@ def save_decision_conn(
     total_tokens: Optional[int] = None,
     finish_reason: Optional[str] = None,
     served_model_verified: bool = False,
+    request_id: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    cost_usd: Optional[float] = None,
     tenant_id: Optional[str] = None,
     created_by: Optional[str] = None,
     created_by_user_id: Optional[str] = None,
 ) -> None:
     """Insert a decision (optionally with workflow_type + result_json) inside caller's transaction."""
     from app.core.auth import get_current_actor, get_current_tenant_id
+    from app.core.otel import current_trace_id
     from app.services.llm_service import redact_credentials
 
     eff_tenant = tenant_id or get_current_tenant_id()
@@ -763,6 +775,8 @@ def save_decision_conn(
     ctx_user, ctx_uid = get_current_actor()
     eff_created_by = created_by if created_by is not None else ctx_user
     eff_created_uid = created_by_user_id if created_by_user_id is not None else ctx_uid
+    eff_trace_id = trace_id or current_trace_id()
+    safe_req_id = redact_credentials(request_id)[:64] if request_id else None
     evidence_ids_str = json.dumps(evidence_ids or [])
     result_json_str = json.dumps(_redact_value(result)) if result is not None else None
     safe_reason = redact_credentials(escalation_reason) if escalation_reason else None
@@ -775,8 +789,8 @@ def save_decision_conn(
          latency_ms, total_wall_ms, retrieval_ms, attempts, prompt_tokens,
          completion_tokens, thoughts_tokens, facts_retrieved, source, model, requested_model, fallback_used,
          evidence_ids, invalid_evidence_ids_count, review_status, total_tokens, finish_reason,
-         served_model_verified)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         served_model_verified, request_id, trace_id, cost_usd)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             decision_id,
@@ -811,6 +825,9 @@ def save_decision_conn(
             total_tokens,
             finish_reason,
             db_bool(served_model_verified, dialect),
+            safe_req_id,
+            eff_trace_id,
+            float(cost_usd) if cost_usd is not None else None,
         ),
     )
 
@@ -845,6 +862,9 @@ def save_decision(
     total_tokens: Optional[int] = None,
     finish_reason: Optional[str] = None,
     served_model_verified: bool = False,
+    request_id: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    cost_usd: Optional[float] = None,
     tenant_id: Optional[str] = None,
     created_by: Optional[str] = None,
     created_by_user_id: Optional[str] = None,
@@ -883,6 +903,9 @@ def save_decision(
             total_tokens=total_tokens,
             finish_reason=finish_reason,
             served_model_verified=served_model_verified,
+            request_id=request_id,
+            trace_id=trace_id,
+            cost_usd=cost_usd,
             tenant_id=tenant_id,
             created_by=created_by,
             created_by_user_id=created_by_user_id,
@@ -900,7 +923,7 @@ _DECISION_SUMMARY_COLUMNS = (
     "latency_ms, total_wall_ms, "
     "retrieval_ms, attempts, prompt_tokens, completion_tokens, thoughts_tokens, total_tokens, "
     "finish_reason, served_model_verified, facts_retrieved, source, model, requested_model, "
-    "fallback_used, evidence_ids, invalid_evidence_ids_count, workflow_type, review_status, "
+    "fallback_used, evidence_ids, invalid_evidence_ids_count, request_id, trace_id, cost_usd, workflow_type, review_status, "
     "reviewed_by, reviewed_at, created_at, "
     "(result_json IS NOT NULL) AS has_result_json"
 )
@@ -1477,8 +1500,28 @@ def search_knowledge_units(
         conn.close()
 
 
-def get_all_knowledge_units(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    return search_knowledge_units(limit=100, tenant_id=tenant_id)
+def get_all_knowledge_units(
+    tenant_id: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Return all tenant-visible knowledge units without a silent 100-row cap."""
+    from app.core.auth import GLOBAL_TENANT_ID, get_current_tenant_id
+
+    eff_tenant = tenant_id or get_current_tenant_id()
+    init_db()
+    conn = get_connection()
+    try:
+        sql = f"SELECT {_KU_COLUMNS} FROM knowledge_units WHERE tenant_id IN (?, ?) ORDER BY created_at DESC, id ASC"
+        params: List[Any] = [GLOBAL_TENANT_ID, eff_tenant]
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(0, int(limit)))
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        if conn_dialect(conn) == "postgres":
+            return [_decode_ku_row(r) for r in rows]
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
 
 
 def get_competitor_facts(

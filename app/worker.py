@@ -9,7 +9,11 @@ import sys
 import time
 from typing import Any, Callable, Dict
 
+from opentelemetry.trace import SpanKind
+
 from app.core.jobs import REDIS_JOBS_PROCESSING, REDIS_JOBS_QUEUE, job_manager
+from app.core.logging import log_context
+from app.core.otel import _shutdown_otel, current_trace_id, extract_trace_context, otel_context_scope
 from app.core.schemas import DigestResponseSchema, RunResponseSchema, TriageOutputSchema
 from app.core.social_schemas import SocialContentResponseSchema
 from app.db.bootstrap import bootstrap
@@ -81,27 +85,46 @@ def process_one_job(
         job_type = envelope["job_type"]
         payload_spec = envelope.get("payload_spec") or {}
         tenant_id = envelope["tenant_id"]
-        job_manager.execute_job_callable(
-            job_id,
+        parent_ctx = extract_trace_context({"traceparent": envelope.get("traceparent") or ""})
+        with otel_context_scope(
+            parent_context=parent_ctx,
+            span_name=f"worker.{job_type}",
+            kind=SpanKind.CONSUMER,
+            attributes={"assay.job_id": job_id, "assay.job_type": job_type},
+        ), log_context(
+            request_id=envelope.get("request_id"),
+            trace_id=current_trace_id(),
             tenant_id=tenant_id,
-            tenant_name=envelope.get("tenant_name") or "",
-            tenant_industry=envelope.get("tenant_industry") or "",
             user_id=envelope.get("user_id"),
-            username=envelope.get("username"),
-            role=envelope.get("role"),
-            fn=lambda: handler(job_type, payload_spec),
-            reservation_id=envelope.get("reservation_id"),
-            deadline_seconds=envelope.get("deadline_seconds"),
-        )
+        ):
+            job_manager.execute_job_callable(
+                job_id,
+                tenant_id=tenant_id,
+                tenant_name=envelope.get("tenant_name") or "",
+                tenant_industry=envelope.get("tenant_industry") or "",
+                user_id=envelope.get("user_id"),
+                username=envelope.get("username"),
+                role=envelope.get("role"),
+                fn=lambda: handler(job_type, payload_spec),
+                reservation_id=envelope.get("reservation_id"),
+                deadline_seconds=envelope.get("deadline_seconds"),
+            )
     except Exception:
         log.exception("Failed processing Redis job envelope")
     finally:
-        client.lrem(REDIS_JOBS_PROCESSING, 1, raw)
+        try:
+            client.lrem(REDIS_JOBS_PROCESSING, 1, raw)
+        except REDIS_ERRORS as exc:
+            log.warning("Failed removing completed job from %s (%s)", REDIS_JOBS_PROCESSING, type(exc).__name__)
     return True
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from app.core.logging import configure_logging
+    from app.core.otel import init_otel
+
+    configure_logging()
+    init_otel()
     if not is_redis_enabled():
         log.error("REDIS_URL must be configured to run app.worker")
         return 1
@@ -120,6 +143,7 @@ def main() -> int:
             time.sleep(backoff)
             backoff = min(5.0, backoff * 2.0)
     log.info("Assay Redis worker exited cleanly")
+    _shutdown_otel()
     return 0
 
 

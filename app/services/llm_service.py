@@ -25,7 +25,11 @@ from app.core.exceptions import (
     UpstreamRateLimitError,
 )
 from app.core.http_client import MAX_UPSTREAM_RESPONSE_BYTES, post_json
+from app.core.metrics import metrics_registry
+from app.core.otel import current_trace_id, set_span_error, start_llm_span
 from app.core.rate_limiter import rate_limiter
+from app.core.telemetry import estimate_cost_usd
+from app.services.langfuse_service import record_llm_generation
 
 log = logging.getLogger(__name__)
 
@@ -74,19 +78,24 @@ def runtime_from_config(config: Optional[Dict[str, Any]]) -> Tuple[Optional[str]
     return None, current_quota_reservation()
 
 
-_TOKEN_PREFIX_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:"
-    r"AIzaSy[A-Za-z0-9_%-]{10,}"
-    r"|AQ\.[A-Za-z0-9._%-]{10,}"
+_HIGH_SPEC_TOKEN_RE = re.compile(
+    r"(?:"
+    r"AIza[A-Za-z0-9_%-]{10,}"
+    r"|AQ\.[A-Za-z0-9._%-]{12,}"
     r"|lsv2_(?:pt|sk)_[A-Za-z0-9_-]{10,}"
     r"|(?:pk|sk)-lf-[A-Za-z0-9_-]{10,}"
-    r"|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}"
+    r")"
+)
+_BOUNDED_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
     r"|sk-[A-Za-z0-9_-]{10,}"
     r")"
 )
+_DSN_USERINFO_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:@/\s]*:)([^@/\s]+)(@)")
 _QUERY_SECRET_RE = re.compile(
-    r"(?i)((?:[?&]|%3[fF]|%26)(?:key|api[_-]?key|token|access_token|secret|password|x-goog-api-key)(?:=|%3[dD]))[^&\s\"'<>%]+"
+    r"(?i)((?:[?&]|%3[fF]|%26)(?:key|api[_-]?key|token|access_token|secret|password|x-goog-api-key)(?:=|%3[dD]))(?:(?!%26)[^&\s\"'<>])+"
 )
 _AUTH_HEADER_RE = re.compile(
     r"(?i)\b((?:Bearer|Basic|Token)(?:\s+|%20|\+))[A-Za-z0-9._~+/=%-]{10,}"
@@ -116,13 +125,27 @@ def redact_credentials(text: Any, key: Optional[str] = None) -> str:
     if not sanitized:
         return ""
 
+    otlp_header_secrets = [
+        pair.split("=", 1)[1].strip()
+        for pair in (settings.OTEL_EXPORTER_OTLP_HEADERS or "").split(",")
+        if "=" in pair
+    ]
+    url_passwords = []
+    for dsn in (settings.DATABASE_URL or "", settings.REDIS_URL or ""):
+        m = _DSN_USERINFO_RE.search(dsn)
+        if m:
+            url_passwords.append(m.group(2))
     raw_secrets = (
         key,
         _LLM_API_KEY.get(),
         settings.GEMINI_API_KEY,
         settings.LANGFUSE_SECRET_KEY,
+        settings.LANGSMITH_API_KEY,
+        settings.METRICS_AUTH_TOKEN,
         settings.ADMIN_PASSWORD,
         os.environ.get("LANGSMITH_API_KEY", ""),
+        *otlp_header_secrets,
+        *url_passwords,
     )
     active_secrets = []
     for secret in raw_secrets:
@@ -134,8 +157,10 @@ def redact_credentials(text: Any, key: Optional[str] = None) -> str:
     for trimmed in sorted(set(active_secrets), key=len, reverse=True):
         sanitized = sanitized.replace(trimmed, "REDACTED")
 
+    sanitized = _DSN_USERINFO_RE.sub(r"\g<1>REDACTED\g<3>", sanitized)
     sanitized = _QUERY_SECRET_RE.sub(r"\g<1>REDACTED", sanitized)
-    sanitized = _TOKEN_PREFIX_RE.sub("REDACTED", sanitized)
+    sanitized = _HIGH_SPEC_TOKEN_RE.sub("REDACTED", sanitized)
+    sanitized = _BOUNDED_TOKEN_RE.sub("REDACTED", sanitized)
     sanitized = _AUTH_HEADER_RE.sub(r"\g<1>REDACTED", sanitized)
     sanitized = _SESSION_COOKIE_RE.sub(r"\g<1>REDACTED", sanitized)
     sanitized = _QUOTED_DQ_SECRET_RE.sub(r"\g<1>REDACTED\g<3>", sanitized)
@@ -190,6 +215,26 @@ class LLMService:
             effective_key = scoped_key or (settings.GEMINI_API_KEY.strip() if settings.GEMINI_API_KEY else "")
 
         if not effective_key:
+            wall_ms = round((time.perf_counter() - t_wall_start) * 1000, 2)
+            tr_id = current_trace_id()
+            span_cm, _ = start_llm_span("mock-fallback", provider="mock")
+            with span_cm as span:
+                span.set_attribute("gen_ai.response.model", "mock-fallback")
+                span.set_attribute("assay.llm.source", "mock")
+                span.set_attribute("assay.llm.attempts", 0)
+                span.set_attribute("assay.llm.fallback_used", False)
+                span.set_attribute("assay.llm.cost_usd", 0.0)
+            metrics_registry.record_llm("mock-fallback", "mock", cost_usd=0.0)
+            record_llm_generation(
+                name="llm.generate",
+                model="mock-fallback",
+                request_id=request_id,
+                trace_id=tr_id,
+                cost_usd=0.0,
+                latency_ms=0.0,
+                source="mock",
+                fallback_used=False,
+            )
             return {
                 "text": LLMService._fallback_mock_response(user_prompt, notice=_MOCK_NOTICE),
                 "model_used": "mock-fallback", "model": "mock-fallback",
@@ -198,9 +243,12 @@ class LLMService:
                 "notice": _MOCK_NOTICE,
                 "tokens": None, "total_tokens": None, "prompt_tokens": None,
                 "completion_tokens": None, "thoughts_tokens": None,
+                "cost_usd": 0.0,
                 "latency_ms": None, "finish_reason": None,
-                "total_wall_ms": round((time.perf_counter() - t_wall_start) * 1000, 2),
+                "total_wall_ms": wall_ms,
                 "attempts": 0,
+                "request_id": request_id,
+                "trace_id": tr_id,
             }
 
         active_res_id = reservation_id or current_quota_reservation()
@@ -240,107 +288,172 @@ class LLMService:
             return True
 
         url, payload = build_request(model_name)
-        for attempt in range(3):
-            attempt_timeout = min(30.0, ensure_budget(min_seconds=0.05, default=30.0))
-            use_reservation = attempt == 0 and bool(active_res_id)
-            if not (use_reservation and rate_limiter.consume_reservation(active_res_id)):
-                capacity = rate_limiter.acquire_global_gemini(units=1)
-                if not capacity.allowed:
-                    raise GlobalQuotaExhaustedError(
-                        f"Global daily Gemini API quota reached ({rate_limiter.host_daily_limit} requests/day). Retry after {capacity.retry_after}s.",
-                        retry_after=capacity.retry_after,
-                    )
-            t_req_start = time.perf_counter()
-            resp = None
+        span_cm, _ = start_llm_span(model_name, provider="google_gemini")
+        with llm_api_key_scope(effective_key), span_cm as llm_span:
             try:
-                resp = post_json(
-                    url,
-                    payload,
-                    headers={"Content-Type": "application/json", "x-goog-api-key": effective_key},
-                    timeout=attempt_timeout,
-                    max_bytes=MAX_UPSTREAM_RESPONSE_BYTES,
-                )
-                if resp.status_code == 429:
-                    retry_after = LLMService._retry_after(resp)
-                    log.warning("Gemini model %s returned HTTP 429 (retry_after=%ss)", model_name, retry_after)
-                    raise UpstreamRateLimitError(
-                        f"Upstream Gemini API rate limit exceeded (429). Retry after {retry_after}s.",
-                        retry_after=retry_after,
-                    ) from None
-                if resp.status_code in (503, 404) and attempt < 2 and switch_to_backup(f"HTTP {resp.status_code}"):
-                    continue
-                if resp.status_code >= 400:
-                    if resp.status_code != 503 or attempt == 2:
-                        log.warning(
-                            "Gemini model %s failed with HTTP %s on attempt %s",
-                            model_name, resp.status_code, attempt + 1,
-                        )
-                        raise UpstreamProviderError(
-                            f"Upstream Gemini API error ({resp.status_code})",
-                            status_code=503 if resp.status_code == 503 else 502,
-                        ) from None
-                else:
-                    data = resp.json()
-                    candidate = data["candidates"][0]
-                    finish_reason = candidate.get("finishReason")
-                    if finish_reason != "STOP":
-                        raise UpstreamProviderError("Provider returned an incomplete or blocked response")
-                    text = "".join(
-                        part.get("text", "") for part in candidate.get("content", {}).get("parts", [])
-                        if not part.get("thought", False)
-                    ).strip()
-                    if not text:
-                        raise UpstreamProviderError("Provider returned no public answer")
-                    usage = data.get("usageMetadata") or {}
-
-                    def count(field):
-                        value = usage.get(field)
-                        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-                    model_reported = data.get("modelVersion") or data.get("model")
-                    return {
-                        "text": text, "model_used": model_reported or "unknown",
-                        "model": model_reported or "unknown", "requested_model": requested_model,
-                        "served_model_verified": bool(model_reported), "fallback_used": fallback_used,
-                        "tokens": count("totalTokenCount"), "total_tokens": count("totalTokenCount"),
-                        "prompt_tokens": count("promptTokenCount"),
-                        "completion_tokens": count("candidatesTokenCount"),
-                        "thoughts_tokens": count("thoughtsTokenCount"),
-                        "latency_ms": round((time.perf_counter() - t_req_start) * 1000, 2),
-                        "total_wall_ms": round((time.perf_counter() - t_wall_start) * 1000, 2),
-                        "attempts": attempt + 1, "source": "live", "finish_reason": finish_reason,
-                    }
-            except (httpx.HTTPError, TimeoutError, OSError) as err:
-                safe_err = redact_credentials(str(err), key=effective_key)
-                if attempt < 2 and switch_to_backup("connection failure or timeout"):
-                    log.warning("Gemini model %s transport error (%s): %s", model_name, type(err).__name__, safe_err)
-                    continue
-                if attempt == 2:
-                    log.warning(
-                        "Gemini model %s connection failure after %s attempts (%s): %s",
-                        model_name, attempt + 1, type(err).__name__, safe_err,
-                    )
-                    raise UpstreamProviderError("Upstream Gemini API connection failure", status_code=503) from None
-                log.warning("Gemini model %s transient transport error on attempt %s: %s", model_name, attempt + 1, safe_err)
-            except (UpstreamRateLimitError, UpstreamProviderError, RequestTimeoutError):
-                raise
-            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
-                log.warning(
-                    "Gemini model %s returned malformed response payload: %s",
-                    model_name, redact_credentials(str(err), key=effective_key),
-                )
-                raise UpstreamProviderError("Provider returned an invalid response") from None
-            finally:
-                if resp is not None:
+                for attempt in range(3):
+                    attempt_timeout = min(30.0, ensure_budget(min_seconds=0.05, default=30.0))
+                    use_reservation = attempt == 0 and bool(active_res_id)
+                    if not (use_reservation and rate_limiter.consume_reservation(active_res_id)):
+                        capacity = rate_limiter.acquire_global_gemini(units=1)
+                        if not capacity.allowed:
+                            metrics_registry.record_quota_exhausted("global_gemini")
+                            raise GlobalQuotaExhaustedError(
+                                f"Global daily Gemini API quota reached ({rate_limiter.host_daily_limit} requests/day). Retry after {capacity.retry_after}s.",
+                                retry_after=capacity.retry_after,
+                            )
+                    t_req_start = time.perf_counter()
+                    resp = None
                     try:
-                        resp.close()
-                    except Exception:
-                        pass
-            backoff = 2 ** (attempt + 1)
-            if has_active_deadline() and remaining_budget(default=30.0) <= backoff:
-                raise RequestTimeoutError("Request deadline exceeded during upstream retry backoff.")
-            time.sleep(backoff)
-        raise UpstreamProviderError("Upstream Gemini API unavailable", status_code=503)
+                        resp = post_json(
+                            url,
+                            payload,
+                            headers={"Content-Type": "application/json", "x-goog-api-key": effective_key},
+                            timeout=attempt_timeout,
+                            max_bytes=MAX_UPSTREAM_RESPONSE_BYTES,
+                        )
+                        if resp.status_code == 429:
+                            retry_after = LLMService._retry_after(resp)
+                            metrics_registry.record_quota_exhausted("upstream_429")
+                            log.warning("Gemini model %s returned HTTP 429 (retry_after=%ss)", model_name, retry_after)
+                            raise UpstreamRateLimitError(
+                                f"Upstream Gemini API rate limit exceeded (429). Retry after {retry_after}s.",
+                                retry_after=retry_after,
+                            ) from None
+                        if resp.status_code in (503, 404) and attempt < 2 and switch_to_backup(f"HTTP {resp.status_code}"):
+                            continue
+                        if resp.status_code >= 400:
+                            if resp.status_code != 503 or attempt == 2:
+                                log.warning(
+                                    "Gemini model %s failed with HTTP %s on attempt %s",
+                                    model_name, resp.status_code, attempt + 1,
+                                )
+                                raise UpstreamProviderError(
+                                    f"Upstream Gemini API error ({resp.status_code})",
+                                    status_code=503 if resp.status_code == 503 else 502,
+                                ) from None
+                        else:
+                            data = resp.json()
+                            candidate = data["candidates"][0]
+                            finish_reason = candidate.get("finishReason")
+                            if finish_reason != "STOP":
+                                raise UpstreamProviderError("Provider returned an incomplete or blocked response")
+                            text = "".join(
+                                part.get("text", "") for part in candidate.get("content", {}).get("parts", [])
+                                if not part.get("thought", False)
+                            ).strip()
+                            if not text:
+                                raise UpstreamProviderError("Provider returned no public answer")
+                            usage = data.get("usageMetadata") or {}
+
+                            def count(field):
+                                value = usage.get(field)
+                                return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+                            model_reported = data.get("modelVersion") or data.get("model")
+                            p_tok = count("promptTokenCount")
+                            c_tok = count("candidatesTokenCount")
+                            t_tok = count("thoughtsTokenCount")
+                            tot_tok = count("totalTokenCount")
+                            eff_model = model_reported or model_name or "unknown"
+                            cost_usd = estimate_cost_usd(
+                                eff_model, p_tok, c_tok, thoughts_tokens=t_tok, source="live",
+                            )
+                            lat_ms = round((time.perf_counter() - t_req_start) * 1000, 2)
+                            wall_ms = round((time.perf_counter() - t_wall_start) * 1000, 2)
+                            tr_id = current_trace_id()
+                            llm_span.set_attribute("gen_ai.response.model", model_reported or "unknown")
+                            if finish_reason:
+                                llm_span.set_attribute("gen_ai.response.finish_reasons", [finish_reason])
+                            if p_tok is not None:
+                                llm_span.set_attribute("gen_ai.usage.input_tokens", p_tok)
+                            if c_tok is not None:
+                                llm_span.set_attribute("gen_ai.usage.output_tokens", c_tok)
+                            llm_span.set_attribute("assay.llm.source", "live")
+                            llm_span.set_attribute("assay.llm.attempts", attempt + 1)
+                            llm_span.set_attribute("assay.llm.fallback_used", fallback_used)
+                            if cost_usd is not None:
+                                llm_span.set_attribute("assay.llm.cost_usd", cost_usd)
+                            metrics_registry.record_llm(
+                                model_reported or "unknown",
+                                "live",
+                                prompt_tokens=p_tok or 0,
+                                completion_tokens=c_tok or 0,
+                                thoughts_tokens=t_tok or 0,
+                                cost_usd=cost_usd or 0.0,
+                            )
+                            record_llm_generation(
+                                name="llm.generate",
+                                model=model_reported or "unknown",
+                                request_id=request_id,
+                                trace_id=tr_id,
+                                prompt_tokens=p_tok,
+                                completion_tokens=c_tok,
+                                thoughts_tokens=t_tok,
+                                total_tokens=tot_tok,
+                                cost_usd=cost_usd,
+                                latency_ms=lat_ms,
+                                source="live",
+                                fallback_used=fallback_used,
+                            )
+                            return {
+                                "text": text, "model_used": model_reported or "unknown",
+                                "model": model_reported or "unknown", "requested_model": requested_model,
+                                "served_model_verified": bool(model_reported), "fallback_used": fallback_used,
+                                "tokens": tot_tok, "total_tokens": tot_tok,
+                                "prompt_tokens": p_tok,
+                                "completion_tokens": c_tok,
+                                "thoughts_tokens": t_tok,
+                                "cost_usd": cost_usd,
+                                "latency_ms": lat_ms,
+                                "total_wall_ms": wall_ms,
+                                "attempts": attempt + 1, "source": "live", "finish_reason": finish_reason,
+                                "request_id": request_id,
+                                "trace_id": tr_id,
+                            }
+                    except (httpx.HTTPError, TimeoutError, OSError) as err:
+                        safe_err = redact_credentials(str(err), key=effective_key)
+                        if attempt < 2 and switch_to_backup("connection failure or timeout"):
+                            log.warning("Gemini model %s transport error (%s): %s", model_name, type(err).__name__, safe_err)
+                            continue
+                        if attempt == 2:
+                            log.warning(
+                                "Gemini model %s connection failure after %s attempts (%s): %s",
+                                model_name, attempt + 1, type(err).__name__, safe_err,
+                            )
+                            raise UpstreamProviderError("Upstream Gemini API connection failure", status_code=503) from None
+                        log.warning("Gemini model %s transient transport error on attempt %s: %s", model_name, attempt + 1, safe_err)
+                    except (UpstreamRateLimitError, UpstreamProviderError, RequestTimeoutError):
+                        raise
+                    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
+                        log.warning(
+                            "Gemini model %s returned malformed response payload: %s",
+                            model_name, redact_credentials(str(err), key=effective_key),
+                        )
+                        raise UpstreamProviderError("Provider returned an invalid response") from None
+                    finally:
+                        if resp is not None:
+                            try:
+                                resp.close()
+                            except Exception:
+                                pass
+                    backoff = 2 ** (attempt + 1)
+                    if has_active_deadline() and remaining_budget(default=30.0) <= backoff:
+                        raise RequestTimeoutError("Request deadline exceeded during upstream retry backoff.")
+                    time.sleep(backoff)
+                raise UpstreamProviderError("Upstream Gemini API unavailable", status_code=503)
+            except Exception as exc:
+                set_span_error(llm_span, exc)
+                record_llm_generation(
+                    name="llm.generate",
+                    model=model_name,
+                    request_id=request_id,
+                    trace_id=current_trace_id(),
+                    source="live",
+                    fallback_used=fallback_used,
+                    error=redact_credentials(str(exc), key=effective_key),
+                )
+                raise
 
     @staticmethod
     def _retry_after(error) -> int:

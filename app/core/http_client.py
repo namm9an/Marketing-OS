@@ -8,8 +8,11 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from opentelemetry.trace import SpanKind
+
 from app.core.deadlines import ensure_budget, has_active_deadline
 from app.core.exceptions import UpstreamProviderError
+from app.core.otel import get_tracer, inject_trace_headers, sanitize_url_for_span, set_span_error
 
 MAX_UPSTREAM_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MB cap on upstream provider JSON responses
 
@@ -63,12 +66,30 @@ def post_json(
         rem = ensure_budget(min_seconds=0.05, default=effective_timeout)
         effective_timeout = min(effective_timeout, rem)
     http = client or get_http_client()
-    resp = http.post(
-        url,
-        json=payload,
-        headers=headers,
-        timeout=httpx.Timeout(effective_timeout, connect=min(5.0, effective_timeout)),
-    )
+    outbound_headers = inject_trace_headers(headers)
+    safe_url = sanitize_url_for_span(url)
+    tracer = get_tracer("assay.http")
+    with tracer.start_as_current_span(
+        "HTTP POST",
+        kind=SpanKind.CLIENT,
+        attributes={
+            "http.request.method": "POST",
+            "url.full": safe_url,
+        },
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        try:
+            resp = http.post(
+                url,
+                json=payload,
+                headers=outbound_headers,
+                timeout=httpx.Timeout(effective_timeout, connect=min(5.0, effective_timeout)),
+            )
+            span.set_attribute("http.response.status_code", int(resp.status_code))
+        except Exception as exc:
+            set_span_error(span, exc)
+            raise
     if max_bytes and len(resp.content) > max_bytes:
         resp.close()
         raise UpstreamProviderError("Upstream response exceeded maximum allowed size", status_code=502)

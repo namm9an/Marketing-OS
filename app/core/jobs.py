@@ -16,6 +16,7 @@ from app.core.auth import reset_tenant_context, set_tenant_context
 from app.core.config import settings
 from app.core.deadlines import request_deadline
 from app.core.exceptions import AppException, PersistenceError
+from app.core.otel import inject_trace_headers
 from app.core.primitives import new_id, now_iso
 from app.core.rate_limiter import rate_limiter
 from app.db.backend import DB_ERRORS, get_pg_connection, is_postgres, iso_str, safe_json_loads
@@ -253,9 +254,12 @@ class JobManager:
         role: Optional[str],
         reservation_id: Optional[str] = None,
         deadline_seconds: Optional[float] = None,
+        request_id: Optional[str] = None,
     ) -> None:
         """Push a serializable job descriptor onto the Redis reliable queue."""
         eff_deadline = deadline_seconds if deadline_seconds is not None else settings.ASYNC_JOB_DEADLINE_SECONDS
+        eff_req_id = request_id or (payload_spec.get("request_id") if isinstance(payload_spec, dict) else None)
+        traceparent = inject_trace_headers().get("traceparent")
         envelope = {
             "job_id": job_id,
             "job_type": job_type,
@@ -268,6 +272,8 @@ class JobManager:
             "role": role,
             "reservation_id": reservation_id,
             "deadline_seconds": float(eff_deadline),
+            "request_id": eff_req_id,
+            "traceparent": traceparent,
             "enqueued_at": time.time(),
         }
         try:

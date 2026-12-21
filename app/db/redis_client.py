@@ -11,6 +11,7 @@ import threading
 from typing import Any, Dict, Optional, Tuple
 
 from app.core.config import settings
+from app.core.otel import start_redis_span
 
 log = logging.getLogger(__name__)
 
@@ -63,9 +64,10 @@ def check_redis_ready(url: Optional[str] = None) -> bool:
         return True
     try:
         client = get_redis_client(url)
-        return bool(client.ping())
-    except Exception:
-        log.exception("Redis readiness probe failed")
+        with start_redis_span("PING"):
+            return bool(client.ping())
+    except Exception as exc:
+        log.warning("Redis readiness probe failed (%s)", type(exc).__name__)
         return False
 
 

@@ -27,6 +27,7 @@ M9.5's /triage bridge fans these same nodes out across two agents.
 """
 
 import logging
+import time
 from typing import TypedDict, List, Dict, Any, Optional, Tuple
 
 from langchain_core.runnables import RunnableConfig
@@ -35,6 +36,8 @@ from langgraph.graph import StateGraph, START, END
 from app.core.config import settings
 from app.core.evidence_capture import observe_retrieval
 from app.core.governance import evaluate_governance
+from app.core.metrics import metrics_registry
+from app.core.otel import capture_context, current_trace_id, otel_context_scope
 from app.core.primitives import new_id
 from app.agents.base import AGENT_REGISTRY, DEFAULT_PROVIDER
 from app.db.database import (
@@ -50,6 +53,7 @@ from app.core.exceptions import PersistenceError, UpstreamProviderError
 from app.core.grounding_verifier import verify_grounding
 from app.core.telemetry import provider_metrics, persistence_metrics
 from app.memory import gate, graph, store
+from app.services.langfuse_service import build_tracing_callbacks
 from app.services.llm_service import LLMService, current_quota_reservation, llm_api_key_scope, runtime_from_config
 
 log = logging.getLogger(__name__)
@@ -97,6 +101,7 @@ class ChatState(TypedDict, total=False):
     persona_rules: List[Dict[str, Any]]
     notice: Optional[str]
     telemetry: Dict[str, Any]
+    retrieval_ms: float
     user_turn_id: str
     history: List[Dict[str, Any]]
     memories: List[Dict[str, Any]]
@@ -244,31 +249,34 @@ def recall_for(
     return {"memories": memories, "facts": facts, "graph_paths": paths}
 
 
-def _recall(state: ChatState) -> Dict[str, Any]:
+def _recall(state: ChatState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Load history and retrieve from memory + corpus.
 
     When `_defer_persist` is True (standard `run_chat`), DB writes are deferred to one
     atomic post-LLM commit so failed provider calls never leave orphan threads/turns.
     """
-    tid = state.get("tenant_id")
-    history = [] if state.get("_new_thread") else store.get_turns(state["thread_id"], tenant_id=tid)
-    out: Dict[str, Any] = {
-        "history": history,
-        **recall_for(state["agent_type"], state["message"], tenant_id=tid, target_org=state.get("target_org")),
-    }
-    if state["agent_type"] == "social":
-        out["persona_rules"] = store.recall_persona_rules(
-            "social",
-            persona_id=state.get("audience_persona"),
-            content_type=state.get("content_type"),
-            tenant_id=tid,
-            limit=8,
-        )
-    else:
-        out["persona_rules"] = []
-    if not state.get("_defer_persist"):
-        out["user_turn_id"] = store.add_turn(state["thread_id"], "user", state["message"], tenant_id=tid)
-    return out
+    with otel_context_scope(config, span_name="chat.recall", attributes={"assay.agent": state.get("agent_type")}):
+        t0 = time.perf_counter()
+        tid = state.get("tenant_id")
+        history = [] if state.get("_new_thread") else store.get_turns(state["thread_id"], tenant_id=tid)
+        out: Dict[str, Any] = {
+            "history": history,
+            **recall_for(state["agent_type"], state["message"], tenant_id=tid, target_org=state.get("target_org")),
+        }
+        if state["agent_type"] == "social":
+            out["persona_rules"] = store.recall_persona_rules(
+                "social",
+                persona_id=state.get("audience_persona"),
+                content_type=state.get("content_type"),
+                tenant_id=tid,
+                limit=8,
+            )
+        else:
+            out["persona_rules"] = []
+        out["retrieval_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        if not state.get("_defer_persist"):
+            out["user_turn_id"] = store.add_turn(state["thread_id"], "user", state["message"], tenant_id=tid)
+        return out
 
 
 def _fallback_reply(state: ChatState) -> str:
@@ -294,91 +302,98 @@ def _fallback_reply(state: ChatState) -> str:
 
 
 def _respond(state: ChatState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
-    agent_type = state["agent_type"]
-    req_id, res_id = runtime_from_config(config)
-    persona = AGENT_REGISTRY.render_persona(
-        agent_type,
-        target_org=state.get("target_org"),
-        target_industry=state.get("target_industry"),
-    )
-    if agent_type == "social" and (state.get("audience_persona") or state.get("persona_rules")):
-        from app.agents.personas import render_persona_directive, resolve_persona
+    with otel_context_scope(config, span_name="chat.respond", attributes={"assay.agent": state.get("agent_type")}):
+        agent_type = state["agent_type"]
+        req_id, res_id = runtime_from_config(config)
+        persona = AGENT_REGISTRY.render_persona(
+            agent_type,
+            target_org=state.get("target_org"),
+            target_industry=state.get("target_industry"),
+        )
+        if agent_type == "social" and (state.get("audience_persona") or state.get("persona_rules")):
+            from app.agents.personas import render_persona_directive, resolve_persona
 
-        rule_texts = [r["content"] for r in (state.get("persona_rules") or []) if r.get("content")]
-        if state.get("audience_persona"):
-            p_profile = resolve_persona(state["audience_persona"])
-            persona += "\n" + render_persona_directive(p_profile, standing_rules=rule_texts)
-        elif rule_texts:
-            persona += "\nStanding user voice rules:\n" + "\n".join(f"- {r}" for r in rule_texts)
-        if state.get("content_type"):
-            persona += f"\nTarget deliverable format: {state['content_type']}"
-    user_prompt = (
-        f"{_memory_block(state.get('memories', []))}\n\n"
-        f"{_facts_block(state.get('facts', []))}\n"
-        f"{_history_block(state.get('history', []))}\n"
-        f"CMO's message: {state['message']}"
-    )
-    result = LLMService.generate(
-        system_prompt=persona + _chat_contract(state.get("target_org")),
-        user_prompt=user_prompt,
-        provider=state.get("provider", DEFAULT_PROVIDER),
-        request_id=req_id or state.get("request_id"),
-        reservation_id=res_id,
-        temperature=0.5,
-        max_tokens=900,
-    )
-    notice = result.get("notice")
-    if result.get("source") == "mock":
-        return {
-            "reply": _fallback_reply(state),
-            "confidence": "Low",
-            "notice": notice or "Running in local mock mode (GEMINI_API_KEY not configured).",
+            rule_texts = [r["content"] for r in (state.get("persona_rules") or []) if r.get("content")]
+            if state.get("audience_persona"):
+                p_profile = resolve_persona(state["audience_persona"])
+                persona += "\n" + render_persona_directive(p_profile, standing_rules=rule_texts)
+            elif rule_texts:
+                persona += "\nStanding user voice rules:\n" + "\n".join(f"- {r}" for r in rule_texts)
+            if state.get("content_type"):
+                persona += f"\nTarget deliverable format: {state['content_type']}"
+        user_prompt = (
+            f"{_memory_block(state.get('memories', []))}\n\n"
+            f"{_facts_block(state.get('facts', []))}\n"
+            f"{_history_block(state.get('history', []))}\n"
+            f"CMO's message: {state['message']}"
+        )
+        result = LLMService.generate(
+            system_prompt=persona + _chat_contract(state.get("target_org")),
+            user_prompt=user_prompt,
+            provider=state.get("provider", DEFAULT_PROVIDER),
+            request_id=req_id or state.get("request_id"),
+            reservation_id=res_id,
+            temperature=0.5,
+            max_tokens=900,
+        )
+        notice = result.get("notice")
+        if result.get("source") == "mock":
+            return {
+                "reply": _fallback_reply(state),
+                "confidence": "Low",
+                "notice": notice or "Running in local mock mode (GEMINI_API_KEY not configured).",
+                "telemetry": provider_metrics(result),
+                "grounding": {
+                    "grounded": True,
+                    "checked": 0,
+                    "unsupported": [],
+                    "unsupported_count": 0,
+                    "vacuous": True,
+                    "skipped": "mock",
+                },
+                "unsupported_claims_count": 0,
+            }
+        reply_text = result.get("text", "").strip()
+        if not reply_text:
+            raise UpstreamProviderError("Model returned no chat answer")
+        grounding = verify_grounding(reply_text, state.get("facts", []))
+        metrics_registry.record_grounding(
+            "chat",
+            grounded=bool(grounding.get("grounded", True)),
+            rejected_claims=int(grounding.get("unsupported_count", 0) or 0),
+        )
+        resp: Dict[str, Any] = {
+            "reply": reply_text,
+            "confidence": "High",
             "telemetry": provider_metrics(result),
-            "grounding": {
-                "grounded": True,
-                "checked": 0,
-                "unsupported": [],
-                "unsupported_count": 0,
-                "vacuous": True,
-                "skipped": "mock",
-            },
-            "unsupported_claims_count": 0,
+            "grounding": grounding,
+            "unsupported_claims_count": grounding["unsupported_count"],
         }
-    reply_text = result.get("text", "").strip()
-    if not reply_text:
-        raise UpstreamProviderError("Model returned no chat answer")
-    grounding = verify_grounding(reply_text, state.get("facts", []))
-    resp: Dict[str, Any] = {
-        "reply": reply_text,
-        "confidence": "High",
-        "telemetry": provider_metrics(result),
-        "grounding": grounding,
-        "unsupported_claims_count": grounding["unsupported_count"],
-    }
-    if notice:
-        resp["notice"] = notice
-    return resp
+        if notice:
+            resp["notice"] = notice
+        return resp
 
 
-def _remember(state: ChatState) -> Dict[str, Any]:
+def _remember(state: ChatState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Persist the agent turn, then run the CMO's message past the promotion gate.
 
     When `_defer_persist` is True, `run_chat()` commits thread + turns + memory + decision
     atomically after generation succeeds.
     """
-    if state.get("_defer_persist"):
-        return {}
-    tid = state.get("tenant_id")
-    store.add_turn(
-        state["thread_id"], "agent", state["reply"],
-        recalled_ids=[m["id"] for m in state.get("memories", [])],
-        tenant_id=tid,
-    )
-    verdict = gate.admit(
-        state["namespace"], "user", state["message"], turn_id=state.get("user_turn_id", ""),
-        tenant_id=tid,
-    )
-    return {"memory_verdict": verdict}
+    with otel_context_scope(config, span_name="chat.remember"):
+        if state.get("_defer_persist"):
+            return {}
+        tid = state.get("tenant_id")
+        store.add_turn(
+            state["thread_id"], "agent", state["reply"],
+            recalled_ids=[m["id"] for m in state.get("memories", [])],
+            tenant_id=tid,
+        )
+        verdict = gate.admit(
+            state["namespace"], "user", state["message"], turn_id=state.get("user_turn_id", ""),
+            tenant_id=tid,
+        )
+        return {"memory_verdict": verdict}
 
 
 def _governance_check(
@@ -397,46 +412,48 @@ def _governance_check(
     )
 
 
-def _governance(state: ChatState) -> Dict[str, Any]:
+def _governance(state: ChatState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """CMO governance gate + decision persistence for chat."""
-    confidence = state.get("confidence", "High")
-    risks = state.get("risks", "")
-    message = state.get("message", "")
-    reply = state.get("reply", "")
-    unsupported_claims_count = int(state.get("unsupported_claims_count", 0) or 0)
-    escalated, reason = _governance_check(
-        confidence, message, reply, risks, unsupported_claims_count=unsupported_claims_count
-    )
-    record_id = new_id()
-    if not state.get("_defer_persist"):
-        agent_type = state.get("agent_type", "branding")
-        telemetry = provider_metrics(state.get("telemetry", {}))
-        source = f"langgraph:chat:{agent_type}:{telemetry['model']}"
-        try:
-            save_decision(
-                decision_id=record_id,
-                goal_statement=message,
-                selected_option=f"Chat Turn ({agent_type})",
-                **persistence_metrics(telemetry),
-                confidence=confidence,
-                escalated=escalated,
-                reasoning_source=source,
-                rationale=reply[:500] if reply else f"Chat consultation with {agent_type}",
-                risks=risks or "None identified",
-                escalation_reason=reason,
-                tenant_id=state.get("tenant_id"),
-                created_by=state.get("created_by"),
-                created_by_user_id=state.get("created_by_user_id"),
-            )
-        except Exception as db_err:
-            raise PersistenceError("Could not persist the chat decision") from db_err
-    return {
-        "escalated": escalated,
-        "escalation_reason": reason,
-        "decision_id": record_id,
-        "confidence": confidence,
-        "risks": risks,
-    }
+    with otel_context_scope(config, span_name="chat.governance"):
+        confidence = state.get("confidence", "High")
+        risks = state.get("risks", "")
+        message = state.get("message", "")
+        reply = state.get("reply", "")
+        unsupported_claims_count = int(state.get("unsupported_claims_count", 0) or 0)
+        escalated, reason = _governance_check(
+            confidence, message, reply, risks, unsupported_claims_count=unsupported_claims_count
+        )
+        record_id = new_id()
+        if not state.get("_defer_persist"):
+            agent_type = state.get("agent_type", "branding")
+            telemetry = provider_metrics(state.get("telemetry", {}))
+            telemetry["retrieval_ms"] = state.get("retrieval_ms", 0.0)
+            source = f"langgraph:chat:{agent_type}:{telemetry['model']}"
+            try:
+                save_decision(
+                    decision_id=record_id,
+                    goal_statement=message,
+                    selected_option=f"Chat Turn ({agent_type})",
+                    **persistence_metrics(telemetry),
+                    confidence=confidence,
+                    escalated=escalated,
+                    reasoning_source=source,
+                    rationale=reply[:500] if reply else f"Chat consultation with {agent_type}",
+                    risks=risks or "None identified",
+                    escalation_reason=reason,
+                    tenant_id=state.get("tenant_id"),
+                    created_by=state.get("created_by"),
+                    created_by_user_id=state.get("created_by_user_id"),
+                )
+            except Exception as db_err:
+                raise PersistenceError("Could not persist the chat decision") from db_err
+        return {
+            "escalated": escalated,
+            "escalation_reason": reason,
+            "decision_id": record_id,
+            "confidence": confidence,
+            "risks": risks,
+        }
 
 
 def _build_chat_graph():
@@ -590,12 +607,23 @@ def run_chat(
         thread_id = new_id()
         is_new_thread = True
 
-    config = {
+    active_trace = current_trace_id()
+    config: Dict[str, Any] = {
         "configurable": {
             "request_id": request_id,
             "reservation_id": current_quota_reservation(),
+            "otel_context": capture_context(),
         }
     }
+    callbacks = build_tracing_callbacks(
+        request_id=request_id,
+        trace_id=active_trace,
+        graph_name="chat",
+        tenant_id=eff_tenant,
+    )
+    if callbacks:
+        config["callbacks"] = callbacks
+    t0 = time.perf_counter()
     with llm_api_key_scope(api_key):
         final = _CHAT_GRAPH.invoke({
             "agent_type": agent_type,
@@ -615,8 +643,14 @@ def run_chat(
             "_defer_persist": True,
             "_new_thread": is_new_thread,
         }, config=config)
+    wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     telemetry = provider_metrics(final.get("telemetry", {}))
+    telemetry["retrieval_ms"] = final.get("retrieval_ms", 0.0)
+    telemetry["request_id"] = telemetry.get("request_id") or request_id
+    telemetry["trace_id"] = telemetry.get("trace_id") or active_trace
+    if telemetry.get("total_wall_ms") is None:
+        telemetry["total_wall_ms"] = wall_ms
     reply = final.get("reply", "")
     recalled_memories = final.get("memories", [])
     res_template: Dict[str, Any] = {

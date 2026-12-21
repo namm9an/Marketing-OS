@@ -32,6 +32,7 @@ namespace algebra sorts two members; an n-way bridge is a different product deci
 import json
 import logging
 import operator
+import time
 from typing import Annotated, Any, Dict, List, Optional, Tuple, TypedDict
 
 from langchain_core.runnables import RunnableConfig
@@ -40,6 +41,8 @@ from langgraph.graph import StateGraph, START, END
 from app.core.config import settings
 from app.core.evidence_capture import observe_retrieval
 from app.core.governance import evaluate_governance
+from app.core.metrics import metrics_registry
+from app.core.otel import capture_context, current_trace_id, otel_context_scope
 from app.core.primitives import new_id
 from app.agents.base import AGENT_REGISTRY, DEFAULT_PROVIDER, _strip_code_fence
 from app.db.database import (
@@ -56,6 +59,7 @@ from app.core.grounding_verifier import verify_grounding
 from app.core.telemetry import provider_metrics, aggregate_metrics, persistence_metrics
 from app.graph.chat import _FACT_RECALL, _facts_block, _history_block, _memory_block, recall_for
 from app.memory import gate, store
+from app.services.langfuse_service import build_tracing_callbacks
 from app.services.llm_service import LLMService, current_quota_reservation, llm_api_key_scope, runtime_from_config
 
 log = logging.getLogger(__name__)
@@ -127,6 +131,7 @@ class TriageState(TypedDict, total=False):
     created_by_user_id: Optional[str]
     notice: Optional[str]
     telemetry: Dict[str, Any]
+    retrieval_ms: float
     user_turn_id: str
     history: List[Dict[str, Any]]
     shared_facts: List[Dict[str, Any]]
@@ -146,100 +151,104 @@ class TriageState(TypedDict, total=False):
 
 # --- Nodes --------------------------------------------------------------------------
 
-def _prepare(state: TriageState) -> Dict[str, Any]:
+def _prepare(state: TriageState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Load prior thread history and fetch shared corpus facts once before parallel fan-out.
 
     When `_defer_persist` is True (standard `run_triage`), DB writes are deferred to one
     atomic post-LLM commit so failed provider calls never leave orphan threads/turns.
     """
-    tid = state.get("tenant_id")
-    history = [] if state.get("_new_thread") else store.get_turns(state["thread_id"], tenant_id=tid)
-    shared_facts = search_knowledge_units(
-        query=state["message"],
-        limit=_FACT_RECALL,
-        sourced_only=True,
-        expand_taxonomy=settings.RETRIEVAL_EXPAND_TAXONOMY,
-        tenant_id=tid,
-        target_org=state.get("target_org"),
-    )
-    observe_retrieval(f"triage:{'+'.join(sorted(state.get('agents', [])))}", state["message"], shared_facts)
-    out: Dict[str, Any] = {
-        "history": history,
-        "shared_facts": shared_facts,
-    }
-    if not state.get("_defer_persist"):
-        out["user_turn_id"] = store.add_turn(state["thread_id"], "user", state["message"], tenant_id=tid)
-    return out
+    with otel_context_scope(config, span_name="triage.prepare"):
+        t0 = time.perf_counter()
+        tid = state.get("tenant_id")
+        history = [] if state.get("_new_thread") else store.get_turns(state["thread_id"], tenant_id=tid)
+        shared_facts = search_knowledge_units(
+            query=state["message"],
+            limit=_FACT_RECALL,
+            sourced_only=True,
+            expand_taxonomy=settings.RETRIEVAL_EXPAND_TAXONOMY,
+            tenant_id=tid,
+            target_org=state.get("target_org"),
+        )
+        observe_retrieval(f"triage:{'+'.join(sorted(state.get('agents', [])))}", state["message"], shared_facts)
+        out: Dict[str, Any] = {
+            "history": history,
+            "shared_facts": shared_facts,
+            "retrieval_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if not state.get("_defer_persist"):
+            out["user_turn_id"] = store.add_turn(state["thread_id"], "user", state["message"], tenant_id=tid)
+        return out
 
 
 def _make_view_worker(index: int):
     """One agent reasoning privately. `index` picks which of the pair this node is."""
     def worker(state: TriageState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
         agent_type = state["agents"][index]
-        message = state["message"]
-        tid = state.get("tenant_id")
-        target_org = state.get("target_org")
-        target_industry = state.get("target_industry")
-        req_id, res_id = runtime_from_config(config)
-        recall = recall_for(
-            agent_type,
-            message,
-            tenant_id=tid,
-            target_org=target_org,
-            preloaded_facts=state.get("shared_facts"),
-        )
-
-        persona = AGENT_REGISTRY.render_persona(
-            agent_type, target_org=target_org, target_industry=target_industry
-        )
-        result = LLMService.generate(
-            system_prompt=persona + _view_contract(target_org),
-            user_prompt=(
-                f"{_memory_block(recall['memories'])}\n\n"
-                f"{_facts_block(recall['facts'])}\n"
-                f"{_history_block(state.get('history', []))}\n"
-                f"The CMO asks: {message}"
-            ),
-            provider=state.get("provider", DEFAULT_PROVIDER),
-            request_id=req_id or state.get("request_id"),
-            reservation_id=res_id,
-            temperature=0.5,
-            max_tokens=700,
-        )
-        telemetry = provider_metrics(result)
-        notice = result.get("notice")
-        if result.get("source") == "mock":
-            view = (
-                f"[{agent_type}] working from {len(recall['facts'])} sourced fact(s) and "
-                f"{len(recall['memories'])} remembered note(s); LLM synthesis unavailable."
+        with otel_context_scope(config, span_name=f"triage.view_{index}", attributes={"assay.agent": agent_type}):
+            message = state["message"]
+            tid = state.get("tenant_id")
+            target_org = state.get("target_org")
+            target_industry = state.get("target_industry")
+            req_id, res_id = runtime_from_config(config)
+            recall = recall_for(
+                agent_type,
+                message,
+                tenant_id=tid,
+                target_org=target_org,
+                preloaded_facts=state.get("shared_facts"),
             )
-        else:
-            view = result["text"].strip()
-            if not view:
-                raise UpstreamProviderError("Model returned no specialist view")
 
-        view_dict = {
-            "agent": agent_type,
-            "view": view,
-            "metrics": telemetry,
-            # Visible recall, per agent — the CMO can see the two were briefed differently.
-            "recall": {
-                "memories": [
-                    {"id": m["id"], "tier": m["tier"], "namespace": m["namespace"],
-                     "content": m["content"]}
-                    for m in recall["memories"]
-                ],
-                "facts": [
-                    {"organization": f["organization"], "knowledge_class": f["knowledge_class"],
-                     "content": f["content"][:300], "source_url": f.get("source_url")}
-                    for f in recall["facts"]
-                ],
-                "graph": recall["graph_paths"],
-            },
-        }
-        if notice:
-            view_dict["notice"] = notice
-        return {"views": [view_dict]}
+            persona = AGENT_REGISTRY.render_persona(
+                agent_type, target_org=target_org, target_industry=target_industry
+            )
+            result = LLMService.generate(
+                system_prompt=persona + _view_contract(target_org),
+                user_prompt=(
+                    f"{_memory_block(recall['memories'])}\n\n"
+                    f"{_facts_block(recall['facts'])}\n"
+                    f"{_history_block(state.get('history', []))}\n"
+                    f"The CMO asks: {message}"
+                ),
+                provider=state.get("provider", DEFAULT_PROVIDER),
+                request_id=req_id or state.get("request_id"),
+                reservation_id=res_id,
+                temperature=0.5,
+                max_tokens=700,
+            )
+            telemetry = provider_metrics(result)
+            notice = result.get("notice")
+            if result.get("source") == "mock":
+                view = (
+                    f"[{agent_type}] working from {len(recall['facts'])} sourced fact(s) and "
+                    f"{len(recall['memories'])} remembered note(s); LLM synthesis unavailable."
+                )
+            else:
+                view = result["text"].strip()
+                if not view:
+                    raise UpstreamProviderError("Model returned no specialist view")
+
+            view_dict = {
+                "agent": agent_type,
+                "view": view,
+                "metrics": telemetry,
+                # Visible recall, per agent — the CMO can see the two were briefed differently.
+                "recall": {
+                    "memories": [
+                        {"id": m["id"], "tier": m["tier"], "namespace": m["namespace"],
+                         "content": m["content"]}
+                        for m in recall["memories"]
+                    ],
+                    "facts": [
+                        {"organization": f["organization"], "knowledge_class": f["knowledge_class"],
+                         "content": f["content"][:300], "source_url": f.get("source_url")}
+                        for f in recall["facts"]
+                    ],
+                    "graph": recall["graph_paths"],
+                },
+            }
+            if notice:
+                view_dict["notice"] = notice
+            return {"views": [view_dict]}
     worker.__name__ = f"view_{index}"
     return worker
 
@@ -264,75 +273,81 @@ def _fallback_merge(views: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def _merge(state: TriageState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Merge the two VIEWS. The two memories never meet — only their conclusions do."""
-    views = sorted(state.get("views", []), key=lambda v: state["agents"].index(v["agent"]))
-    block = "\n\n".join(f"[{v['agent'].upper()} AGENT]\n{v['view']}" for v in views)
-    history_section = _history_block(state.get("history", []))
-    req_id, res_id = runtime_from_config(config)
-    result = LLMService.generate(
-        system_prompt=_merge_prompt(state.get("target_org"), state.get("target_industry")),
-        user_prompt=f"{history_section}The CMO asked: {state['message']}\n\nTHE TWO VIEWS:\n{block}\n\nMerge them.",
-        provider=state.get("provider", DEFAULT_PROVIDER),
-        request_id=req_id or state.get("request_id"),
-        reservation_id=res_id,
-        max_tokens=1200,
-        response_schema=_TRIAGE_MERGE_SCHEMA,
-    )
-    notice = result.get("notice")
-    if result.get("source") == "mock":
-        return {
-            "merged": _fallback_merge(views),
-            "confidence": "Low",
-            "notice": notice or "Running in local mock mode (GEMINI_API_KEY not configured).",
-            "telemetry": provider_metrics(result),
-            "grounding": {
-                "grounded": True,
-                "checked": 0,
-                "unsupported": [],
-                "unsupported_count": 0,
-                "vacuous": True,
-                "skipped": "mock",
-            },
-            "unsupported_claims_count": 0,
-        }
-    try:
-        parsed = json.loads(_strip_code_fence(result["text"]))
-        if not isinstance(parsed, dict):
-            raise ValueError
-    except (ValueError, TypeError, KeyError, IndexError):
-        raise UpstreamProviderError("Model output did not satisfy the triage schema") from None
-    if not isinstance(parsed.get("answer"), str) or not parsed["answer"].strip():
-        raise UpstreamProviderError("Model output did not satisfy the triage schema")
-    for key in ("agreements", "tensions"):
-        value = parsed.get(key, [])
-        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    with otel_context_scope(config, span_name="triage.merge"):
+        views = sorted(state.get("views", []), key=lambda v: state["agents"].index(v["agent"]))
+        block = "\n\n".join(f"[{v['agent'].upper()} AGENT]\n{v['view']}" for v in views)
+        history_section = _history_block(state.get("history", []))
+        req_id, res_id = runtime_from_config(config)
+        result = LLMService.generate(
+            system_prompt=_merge_prompt(state.get("target_org"), state.get("target_industry")),
+            user_prompt=f"{history_section}The CMO asked: {state['message']}\n\nTHE TWO VIEWS:\n{block}\n\nMerge them.",
+            provider=state.get("provider", DEFAULT_PROVIDER),
+            request_id=req_id or state.get("request_id"),
+            reservation_id=res_id,
+            max_tokens=1200,
+            response_schema=_TRIAGE_MERGE_SCHEMA,
+        )
+        notice = result.get("notice")
+        if result.get("source") == "mock":
+            return {
+                "merged": _fallback_merge(views),
+                "confidence": "Low",
+                "notice": notice or "Running in local mock mode (GEMINI_API_KEY not configured).",
+                "telemetry": provider_metrics(result),
+                "grounding": {
+                    "grounded": True,
+                    "checked": 0,
+                    "unsupported": [],
+                    "unsupported_count": 0,
+                    "vacuous": True,
+                    "skipped": "mock",
+                },
+                "unsupported_claims_count": 0,
+            }
+        try:
+            parsed = json.loads(_strip_code_fence(result["text"]))
+            if not isinstance(parsed, dict):
+                raise ValueError
+        except (ValueError, TypeError, KeyError, IndexError):
+            raise UpstreamProviderError("Model output did not satisfy the triage schema") from None
+        if not isinstance(parsed.get("answer"), str) or not parsed["answer"].strip():
             raise UpstreamProviderError("Model output did not satisfy the triage schema")
-    if not isinstance(parsed.get("recommended_action", ""), str):
-        raise UpstreamProviderError("Model output did not satisfy the triage schema")
-    merged_payload = {
-        "answer": parsed["answer"],
-        "agreements": list(parsed.get("agreements") or []),
-        "tensions": list(parsed.get("tensions") or []),
-        "recommended_action": parsed.get("recommended_action", ""),
-    }
-    merged_text = "\n".join(
-        [
-            merged_payload["answer"],
-            merged_payload["recommended_action"],
-            *merged_payload["agreements"],
-            *merged_payload["tensions"],
-        ]
-    )
-    grounding = verify_grounding(merged_text, state.get("shared_facts", []))
-    res: Dict[str, Any] = {
-        "telemetry": provider_metrics(result),
-        "merged": merged_payload,
-        "confidence": "High",
-        "grounding": grounding,
-        "unsupported_claims_count": grounding["unsupported_count"],
-    }
-    if notice:
-        res["notice"] = notice
-    return res
+        for key in ("agreements", "tensions"):
+            value = parsed.get(key, [])
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise UpstreamProviderError("Model output did not satisfy the triage schema")
+        if not isinstance(parsed.get("recommended_action", ""), str):
+            raise UpstreamProviderError("Model output did not satisfy the triage schema")
+        merged_payload = {
+            "answer": parsed["answer"],
+            "agreements": list(parsed.get("agreements") or []),
+            "tensions": list(parsed.get("tensions") or []),
+            "recommended_action": parsed.get("recommended_action", ""),
+        }
+        merged_text = "\n".join(
+            [
+                merged_payload["answer"],
+                merged_payload["recommended_action"],
+                *merged_payload["agreements"],
+                *merged_payload["tensions"],
+            ]
+        )
+        grounding = verify_grounding(merged_text, state.get("shared_facts", []))
+        metrics_registry.record_grounding(
+            "triage",
+            grounded=bool(grounding.get("grounded", True)),
+            rejected_claims=int(grounding.get("unsupported_count", 0) or 0),
+        )
+        res: Dict[str, Any] = {
+            "telemetry": provider_metrics(result),
+            "merged": merged_payload,
+            "confidence": "High",
+            "grounding": grounding,
+            "unsupported_claims_count": grounding["unsupported_count"],
+        }
+        if notice:
+            res["notice"] = notice
+        return res
 
 
 def _governance_check(
@@ -356,72 +371,77 @@ def _governance_check(
     )
 
 
-def _governance(state: TriageState) -> Dict[str, Any]:
+def _governance(state: TriageState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """CMO governance gate + decision persistence for triage bridge."""
-    views = state.get("views", [])
-    confidence = state.get("confidence", "High")
-    if any("degraded mode fallback" in v.get("view", "") for v in views):
-        confidence = "Low"
-    merged = state.get("merged", {})
-    message = state.get("message", "")
-    risks = state.get("risks", "")
-    unsupported_claims_count = int(state.get("unsupported_claims_count", 0) or 0)
-    escalated, reason = _governance_check(
-        confidence, message, merged, views, risks, unsupported_claims_count=unsupported_claims_count
-    )
-    record_id = new_id()
-    if not state.get("_defer_persist"):
-        agents_label = "+".join(sorted(state.get("agents", [])))
-        telemetry = aggregate_metrics(
-            [v.get("metrics", provider_metrics({})) for v in views]
-            + [provider_metrics(state.get("telemetry", {}))]
+    with otel_context_scope(config, span_name="triage.governance"):
+        views = state.get("views", [])
+        confidence = state.get("confidence", "High")
+        if any("degraded mode fallback" in v.get("view", "") for v in views):
+            confidence = "Low"
+        merged = state.get("merged", {})
+        message = state.get("message", "")
+        risks = state.get("risks", "")
+        unsupported_claims_count = int(state.get("unsupported_claims_count", 0) or 0)
+        escalated, reason = _governance_check(
+            confidence, message, merged, views, risks, unsupported_claims_count=unsupported_claims_count
         )
-        source = f"langgraph:triage:{agents_label}:{telemetry['model']}"
-        try:
-            save_decision(
-                decision_id=record_id,
-                goal_statement=message,
-                selected_option=merged.get("recommended_action") or f"Triage Consensus ({agents_label})",
-                **persistence_metrics(telemetry),
-                confidence=confidence,
-                escalated=escalated,
-                reasoning_source=source,
-                rationale=merged.get("answer", "")[:500] if merged.get("answer") else f"Triage synthesis between {agents_label}",
-                risks="; ".join(merged.get("tensions", [])) or risks or "None identified",
-                escalation_reason=reason,
-                tenant_id=state.get("tenant_id"),
-                created_by=state.get("created_by"),
-                created_by_user_id=state.get("created_by_user_id"),
+        record_id = new_id()
+        if not state.get("_defer_persist"):
+            agents_label = "+".join(sorted(state.get("agents", [])))
+            telemetry = aggregate_metrics(
+                [v.get("metrics", provider_metrics({})) for v in views]
+                + [provider_metrics(state.get("telemetry", {}))],
+                retrieval_ms=state.get("retrieval_ms", 0.0),
+                request_id=state.get("request_id"),
+                trace_id=current_trace_id(),
             )
-        except Exception as db_err:
-            raise PersistenceError("Could not persist the triage decision") from db_err
-    return {
-        "escalated": escalated,
-        "escalation_reason": reason,
-        "decision_id": record_id,
-        "confidence": confidence,
-    }
+            source = f"langgraph:triage:{agents_label}:{telemetry['model']}"
+            try:
+                save_decision(
+                    decision_id=record_id,
+                    goal_statement=message,
+                    selected_option=merged.get("recommended_action") or f"Triage Consensus ({agents_label})",
+                    **persistence_metrics(telemetry),
+                    confidence=confidence,
+                    escalated=escalated,
+                    reasoning_source=source,
+                    rationale=merged.get("answer", "")[:500] if merged.get("answer") else f"Triage synthesis between {agents_label}",
+                    risks="; ".join(merged.get("tensions", [])) or risks or "None identified",
+                    escalation_reason=reason,
+                    tenant_id=state.get("tenant_id"),
+                    created_by=state.get("created_by"),
+                    created_by_user_id=state.get("created_by_user_id"),
+                )
+            except Exception as db_err:
+                raise PersistenceError("Could not persist the triage decision") from db_err
+        return {
+            "escalated": escalated,
+            "escalation_reason": reason,
+            "decision_id": record_id,
+            "confidence": confidence,
+        }
 
 
-def _remember(state: TriageState) -> Dict[str, Any]:
+def _remember(state: TriageState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
     """Write the turn to the JOINT namespace and nowhere else. §9.7 step 4.
 
     When `_defer_persist` is True, `run_triage()` commits thread + turns + joint memory +
     decision atomically after generation succeeds.
     """
-    if state.get("_defer_persist"):
-        return {}
-    tid = state.get("tenant_id")
-    store.add_turn(
-        state["thread_id"], "agent", state["merged"]["answer"],
-        recalled_ids=[m["id"] for v in state.get("views", []) for m in v["recall"]["memories"]],
-        tenant_id=tid,
-    )
-    verdict = gate.admit(
-        state["namespace"], "user", state["message"], turn_id=state.get("user_turn_id", ""),
-        tenant_id=tid,
-    )
-    return {"memory_verdict": verdict}
+    with otel_context_scope(config, span_name="triage.remember"):
+        if state.get("_defer_persist"):
+            return {}
+        tid = state.get("tenant_id")
+        store.add_turn(
+            state["thread_id"], "agent", state["merged"]["answer"],
+            recalled_ids=[m["id"] for v in state.get("views", []) for m in v["recall"]["memories"]],
+            tenant_id=tid,
+        )
+        verdict = gate.admit(
+            state["namespace"], "user", state["message"], turn_id=state.get("user_turn_id", ""),
+            tenant_id=tid,
+        )
+        return {"memory_verdict": verdict}
 
 
 def _build_triage_graph():
@@ -567,12 +587,23 @@ def run_triage(
         is_new_thread = True
 
     req_id = request_id or new_id()
-    config = {
+    active_trace = current_trace_id()
+    config: Dict[str, Any] = {
         "configurable": {
             "request_id": req_id,
             "reservation_id": current_quota_reservation(),
+            "otel_context": capture_context(),
         }
     }
+    callbacks = build_tracing_callbacks(
+        request_id=req_id,
+        trace_id=active_trace,
+        graph_name="triage",
+        tenant_id=eff_tenant,
+    )
+    if callbacks:
+        config["callbacks"] = callbacks
+    t0 = time.perf_counter()
     with llm_api_key_scope(api_key):
         final = _TRIAGE_GRAPH.invoke({
             "agents": agents,
@@ -589,12 +620,17 @@ def run_triage(
             "_defer_persist": True,
             "_new_thread": is_new_thread,
         }, config=config)
+    wall_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     merged = final.get("merged", {})
     sorted_views = sorted(final.get("views", []), key=lambda v: agents.index(v["agent"]))
     telemetry = aggregate_metrics(
         [v.get("metrics", provider_metrics({})) for v in sorted_views]
-        + [provider_metrics(final.get("telemetry", {}))]
+        + [provider_metrics(final.get("telemetry", {}))],
+        wall_ms=wall_ms,
+        retrieval_ms=final.get("retrieval_ms", 0.0),
+        request_id=req_id,
+        trace_id=active_trace,
     )
     res_template: Dict[str, Any] = {
         "success": True,
