@@ -12,9 +12,13 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 from flask import Flask, request, jsonify, send_from_directory, Response, g, stream_with_context
 from flask_cors import CORS
+from opentelemetry import context as otel_context
+from opentelemetry import trace as otel_trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -22,6 +26,9 @@ from app.core.config import settings
 from app.core.deadlines import request_deadline
 from app.core.idempotency import hash_request_payload, idempotency_store, parse_idempotency_key
 from app.core.jobs import job_manager
+from app.core.logging import audit_log, bind_log_context, clear_log_context, configure_logging
+from app.core.metrics import CONTENT_TYPE_PROMETHEUS, metrics_registry
+from app.core.otel import extract_trace_context, init_otel, inject_trace_headers, set_span_error
 from app.core.primitives import new_id
 from app.core.schemas import (
     RunRequestSchema, ChatRequestSchema, TriageRequestSchema,
@@ -54,6 +61,7 @@ from app.core.auth import (
     set_tenant_context,
 )
 from app.core.security import (
+    PromptInjectionError,
     validate_prompt,
     MAX_PAYLOAD_BYTES,
     SessionStore,
@@ -80,6 +88,7 @@ from app.graph.social_content import (
     stream_social_content,
 )
 from app.memory import store
+from app.services.llm_service import redact_credentials
 from app.db.database import count_decisions, get_all_decisions, get_decision, review_decision
 
 
@@ -114,10 +123,13 @@ class TrustedProxyFix:
         return any(address in network for network in self._trusted_networks)
 
     def __call__(self, environ, start_response):
+        environ.setdefault("assay.socket_peer", environ.get("REMOTE_ADDR"))
         if self._is_trusted_peer(environ.get("REMOTE_ADDR")):
             return self._proxy_fix(environ, start_response)
         return self.app(environ, start_response)
 
+configure_logging()
+init_otel()
 log = logging.getLogger(__name__)
 
 FRONTEND_DIST = settings.BASE_DIR / "frontend" / "dist"
@@ -314,6 +326,8 @@ def _enforce_quotas(fan_out: int = 1):
     if (settings.GEMINI_API_KEY or "").strip():
         has_cap, res_id, retry_after = rate_limiter.reserve_capacity(fan_out)
         if not has_cap:
+            metrics_registry.record_quota_exhausted("global_gemini")
+            audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="global_gemini", fan_out=fan_out)
             return RateLimiter.make_429_response(
                 retry_after,
                 message=f"Insufficient global daily Gemini API quota remaining for workflow (needs {fan_out} calls)",
@@ -332,6 +346,8 @@ def _enforce_quotas(fan_out: int = 1):
         if getattr(g, "quota_reservation_id", None):
             rate_limiter.release_reservation(g.quota_reservation_id)
             g.quota_reservation_id = None
+        metrics_registry.record_quota_exhausted(v_res.limit_type or "visitor_action")
+        audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type=v_res.limit_type, fan_out=fan_out)
         msg = (
             f"Daily visitor AI action limit reached ({rate_limiter.visitor_daily_limit} actions/day)"
             if v_res.limit_type == "visitor_action"
@@ -356,7 +372,12 @@ def method_not_allowed(error):
 
 @app.errorhandler(AppException)
 def handle_app_exception(error: AppException):
+    if isinstance(error, PromptInjectionError):
+        audit_log("prompt_injection_rejected", level=logging.WARNING, path=request.path)
     if isinstance(error, UpstreamRateLimitError):
+        lt = "global_quota" if isinstance(error, GlobalQuotaExhaustedError) else "upstream_provider"
+        metrics_registry.record_quota_exhausted(lt)
+        audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type=lt, path=request.path)
         msg = (
             str(error)
             if isinstance(error, GlobalQuotaExhaustedError)
@@ -391,6 +412,10 @@ def handle_unexpected_exception(error: Exception):
             code = int(error.code or 500)
             return _error_response("http_error", error.description or "HTTP error", code)
         return error
+    span = getattr(g, "_otel_span", None)
+    if span is not None:
+        set_span_error(span, error)
+    audit_log("http_internal_error", level=logging.ERROR, exc_type=type(error).__name__, path=request.path)
     log.exception("Unhandled exception [request_id=%s]", getattr(g, "request_id", None))
     return _error_response("internal_error", "An internal server error occurred.", 500)
 
@@ -420,8 +445,32 @@ def _csrf_is_valid(session_csrf: str) -> bool:
 
 @app.before_request
 def _before_request():
+    g._req_start = time.perf_counter()
     incoming_req_id = (request.headers.get("X-Request-Id") or "").strip()
-    g.request_id = incoming_req_id if _REQUEST_ID_RE.fullmatch(incoming_req_id) else new_id()
+    if incoming_req_id and _REQUEST_ID_RE.fullmatch(incoming_req_id) and redact_credentials(incoming_req_id) == incoming_req_id:
+        g.request_id = incoming_req_id
+    else:
+        g.request_id = new_id()
+
+    parent_ctx = extract_trace_context(request.headers)
+    route_label = request.url_rule.rule if request.url_rule is not None else "/unmatched"
+    tracer = otel_trace.get_tracer("assay.http")
+    span = tracer.start_span(
+        f"{request.method} {route_label}",
+        context=parent_ctx,
+        kind=SpanKind.SERVER,
+        attributes={
+            "http.request.method": request.method,
+            "http.route": route_label,
+        },
+    )
+    g._otel_span = span
+    g._otel_token = otel_context.attach(otel_trace.set_span_in_context(span, parent_ctx))
+    span_ctx = span.get_span_context()
+    g.trace_id = f"{span_ctx.trace_id:032x}" if (span_ctx is not None and span_ctx.is_valid) else None
+    clear_log_context()
+    bind_log_context(request_id=g.request_id, trace_id=g.trace_id)
+
     path = request.path
     if path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("Origin")
@@ -429,37 +478,64 @@ def _before_request():
         if (origin is not None and origin not in allowed) or (
             origin is None and request.headers.get("Sec-Fetch-Site") == "cross-site"
         ):
+            audit_log("auth_forbidden", level=logging.WARNING, reason="origin_not_allowed", path=path, method=request.method)
             return _error_response("origin_not_allowed", "Request origin is not allowed.", 403)
     if path.startswith("/api/") and path not in _OPEN_API_PATHS:
         if not _is_authed():
+            audit_log("auth_unauthorized", level=logging.WARNING, path=path, method=request.method)
             return _error_response("authentication_required", "Authentication required", 401)
+        bind_log_context(tenant_id=getattr(g, "tenant_id", None), user_id=getattr(g, "current_user_id", None))
         if request.method not in {"GET", "HEAD", "OPTIONS"} and not _csrf_is_valid(getattr(g, "csrf_token", "") or ""):
+            audit_log("auth_forbidden", level=logging.WARNING, reason="csrf_token_invalid", path=path, method=request.method)
             return _error_response("csrf_token_invalid", "Missing or invalid CSRF token.", 403)
         role = getattr(g, "current_role", None)
         if not has_permission(role, "read"):
+            audit_log("auth_forbidden", level=logging.WARNING, reason="forbidden_role", role=role, path=path, method=request.method)
             return _error_response("forbidden_role", "Insufficient role permissions.", 403)
         if request.method == "GET" and path in _HEAVY_READ_PATHS:
             client_ip, _ = _get_client_context()
             burst = rate_limiter.check_endpoint_burst("read", client_ip, settings.READ_BURST_LIMIT, 60)
             if not burst.allowed:
+                metrics_registry.record_quota_exhausted("read_burst")
+                audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="read_burst", path=path)
                 return RateLimiter.make_429_response(
                     burst.retry_after,
                     message="Too many read requests. Please slow down and try again.",
                 )
         if request.method == "POST" and path in _AI_MUTATING_PATHS and not has_permission(role, "execute_ai"):
+            audit_log("auth_forbidden", level=logging.WARNING, reason="execute_ai_denied", role=role, path=path)
             return _error_response("forbidden_role", "Insufficient role permissions for AI execution.", 403)
         if request.method == "POST" and (
             path.startswith("/api/decisions/") or path.startswith("/api/v1/decisions/")
         ) and path.endswith("/review"):
             if not has_permission(role, "review_decision"):
+                audit_log("auth_forbidden", level=logging.WARNING, reason="review_decision_denied", role=role, path=path)
                 return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may review decisions.", 403)
         if request.method == "POST" and path.startswith("/api/v1/content/") and path.endswith("/resume"):
             if not has_permission(role, "review_decision"):
+                audit_log("auth_forbidden", level=logging.WARNING, reason="resume_content_denied", role=role, path=path)
                 return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may resume escalated content.", 403)
 
 
 @app.teardown_request
-def _teardown_tenant_context(_exc=None):
+def _teardown_tenant_context(exc=None):
+    span = getattr(g, "_otel_span", None)
+    if span is not None:
+        if exc is not None:
+            set_span_error(span, exc)
+        try:
+            span.end()
+        except Exception:
+            pass
+        g._otel_span = None
+    otel_tok = getattr(g, "_otel_token", None)
+    if otel_tok is not None:
+        try:
+            otel_context.detach(otel_tok)
+        except Exception:
+            pass
+        g._otel_token = None
+    clear_log_context()
     tok = getattr(g, "_tenant_ctx_token", None)
     if tok is not None:
         reset_tenant_context(tok)
@@ -468,7 +544,33 @@ def _teardown_tenant_context(_exc=None):
 
 @app.after_request
 def _response_boundaries(response):
+    req_start = getattr(g, "_req_start", None)
+    dur = max(0.0, time.perf_counter() - req_start) if req_start is not None else 0.0
+    route_tmpl = request.url_rule.rule if request.url_rule is not None else "/unmatched"
+    metrics_registry.record_http(request.method, route_tmpl, response.status_code, dur)
+
+    span = getattr(g, "_otel_span", None)
+    if span is not None:
+        try:
+            span.set_attribute("http.route", route_tmpl)
+            span.set_attribute("http.response.status_code", int(response.status_code))
+            if int(response.status_code) >= 500:
+                span.set_status(Status(StatusCode.ERROR))
+        except Exception:
+            pass
+
     response.headers["X-Request-Id"] = getattr(g, "request_id", None) or new_id()
+    injected = inject_trace_headers()
+    if "traceparent" in injected:
+        response.headers.setdefault("traceparent", injected["traceparent"])
+    if request.path not in ("/healthz", "/readyz"):
+        audit_log(
+            "http_request",
+            method=request.method,
+            route=route_tmpl,
+            status=int(response.status_code),
+            duration_ms=round(dur * 1000.0, 2),
+        )
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -516,11 +618,15 @@ def api_login():
     client_ip, _ = _get_client_context()
     burst = rate_limiter.check_endpoint_burst("login", client_ip, settings.LOGIN_BURST_LIMIT, 60)
     if not burst.allowed:
+        metrics_registry.record_quota_exhausted("login_burst")
+        audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="login_burst", path="/api/login")
         return RateLimiter.make_429_response(
             burst.retry_after, message="Too many login requests. Please try again later."
         )
     allowed, retry_after = login_rate_limiter.check(client_ip)
     if not allowed:
+        metrics_registry.record_quota_exhausted("login_lockout")
+        audit_log("auth_login_lockout", level=logging.WARNING, retry_after=retry_after)
         resp, code = RateLimiter.make_429_response(
             retry_after, message="Too many failed login attempts. Please try again later."
         )
@@ -573,14 +679,23 @@ def api_login():
             samesite="Lax",
             secure=settings.SESSION_COOKIE_SECURE,
         )
+        audit_log(
+            "auth_login_success",
+            tenant_id=auth_user["tenant_id"],
+            user_id=auth_user["user_id"],
+            role=auth_user["role"],
+        )
         return resp
 
     admitted, retry_after = login_rate_limiter.record_failure_if_allowed(client_ip)
     if not admitted:
+        metrics_registry.record_quota_exhausted("login_lockout")
+        audit_log("auth_login_lockout", level=logging.WARNING, retry_after=retry_after)
         resp, code = RateLimiter.make_429_response(
             retry_after, message="Too many failed login attempts. Please try again later."
         )
         return resp, code
+    audit_log("auth_login_failed", level=logging.WARNING)
     return jsonify({"error": "Invalid credentials"}), 401
 
 
@@ -664,6 +779,45 @@ def readyz():
     resp = jsonify(payload)
     resp.headers["Cache-Control"] = "no-store"
     return resp, status
+
+
+def _is_loopback_peer() -> bool:
+    """True only when the immediate socket peer is loopback and no proxy forwarded headers are present."""
+    if any(h in request.headers for h in ("X-Forwarded-For", "Forwarded", "X-Real-IP")):
+        return False
+    raw_peer = request.environ.get("assay.socket_peer") or request.environ.get("REMOTE_ADDR") or ""
+    try:
+        addr = ipaddress.ip_address(raw_peer)
+        if addr.version == 6 and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        return addr.is_loopback
+    except ValueError:
+        return False
+
+
+@app.route("/metrics", methods=["GET"])
+def metrics():
+    """Prometheus scrape endpoint protected by bearer token, direct loopback, or admin role."""
+    configured_token = (settings.METRICS_AUTH_TOKEN or "").strip()
+    if configured_token:
+        auth_header = (request.headers.get("Authorization") or "").strip()
+        scheme, _, presented = auth_header.partition(" ")
+        if scheme.lower() != "bearer" or not _safe_digest_compare(presented.strip(), configured_token):
+            audit_log("auth_unauthorized", level=logging.WARNING, path="/metrics", reason="invalid_metrics_token")
+            resp = Response("Unauthorized\n", status=401, mimetype="text/plain")
+            resp.headers["Cache-Control"] = "no-store, private"
+            return resp
+    else:
+        allowed = _is_loopback_peer() or (_is_authed() and getattr(g, "current_role", None) == "admin")
+        if not allowed:
+            audit_log("auth_forbidden", level=logging.WARNING, path="/metrics", reason="metrics_access_denied")
+            resp = Response("Forbidden\n", status=403, mimetype="text/plain")
+            resp.headers["Cache-Control"] = "no-store, private"
+            return resp
+
+    resp = Response(metrics_registry.render_prometheus(), status=200, mimetype=CONTENT_TYPE_PROMETHEUS)
+    resp.headers["Cache-Control"] = "no-store, private"
+    return resp
 
 
 @app.route("/api/health", methods=["GET"])
@@ -772,6 +926,7 @@ def _dispatch_async_job(
                 role=role,
                 reservation_id=res_id,
                 deadline_seconds=settings.ASYNC_JOB_DEADLINE_SECONDS,
+                request_id=getattr(g, "request_id", None),
             )
             g.quota_reservation_id = None
         except Exception:

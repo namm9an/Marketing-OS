@@ -60,7 +60,7 @@ If `/readyz` fails after deploy:
 export APP_IMAGE=ghcr.io/namm9an/marketing-os:<previous-good-sha>
 docker compose -f docker-compose.prod.yml up -d --no-build api worker
 ```
-If a schema migration caused the failure, roll back the migration explicitly before starting the older image:
+If a schema migration caused the failure, roll back **app code first** (so live workers stop referencing dropped columns) and then roll back the migration explicitly:
 ```bash
 docker compose -f docker-compose.prod.yml run --rm api alembic downgrade -1
 ```
@@ -83,3 +83,23 @@ dropdb -h postgres -U assay assay_restore_drill
 - **Liveness vs readiness:** `/healthz` checks Gunicorn only (`200`); `/readyz` checks PostgreSQL schema + Redis `PING` (`503` if either is down).
 - **Orphaned async jobs after worker crash:** Restarting `worker` automatically invokes `recover_orphaned_jobs()`, moving stuck items from `assay:jobs:processing` back to `assay:jobs:queue`.
 - **Memory headroom on 12 GB VPS:** Caps sum to ~9 GB (`postgres 4g`, `api 2g`, `worker 2g`, `redis 768m`, `caddy 256m`), leaving ~3 GB for OS page cache and burst spikes. Redis uses `noeviction` so active sessions, quotas, and queued jobs are never silently dropped.
+
+## 8. Observability, Tracing & Alerting
+- **Structured JSON logging:** Set `LOG_LEVEL` (default `INFO`). All logs emit redacted single-line JSON to `stdout` with `request_id`, `trace_id`, `span_id`, `tenant_id`, and `user_id`.
+- **OpenTelemetry & LLM tracing:**
+  - Set `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` (plus optional `OTEL_EXPORTER_OTLP_HEADERS`) to export W3C-correlated HTTP, LangGraph, DB, Redis, `httpx`, and `gen_ai.*` spans to Jaeger, Tempo, Honeycomb, or Grafana Cloud.
+  - Set `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` (LangFuse v4) and/or `LANGSMITH_TRACING=true` + `LANGSMITH_API_KEY` (LangSmith) for graph callbacks and per-call LLM generation events.
+- **Prometheus `/metrics`:**
+  - Blocked at the public edge in `Caddyfile` (`respond @metrics 403`).
+  - Internally protected by `METRICS_AUTH_TOKEN` (`Authorization: Bearer <token>`). When unset, only direct loopback requests (without forwarded headers) or authenticated `admin` sessions are permitted.
+  - Exposes bounded-label metrics: `assay_http_requests_total`, `assay_http_request_errors_total`, `assay_http_request_duration_seconds`, `assay_llm_tokens_total`, `assay_llm_cost_usd_total`, `assay_quota_exhausted_total`, `assay_grounding_checks_total`, and `assay_grounding_rejected_claims_total`.
+- **Automated cron alert check (`scripts/alert_check.py`):**
+  ```cron
+  */5 * * * * METRICS_AUTH_TOKEN=<token> ALERT_WEBHOOK_URL=<webhook> python3 /opt/assay/scripts/alert_check.py --base-url http://127.0.0.1:10000 >> /var/log/assay-alerts.log 2>&1
+  ```
+  Default thresholds:
+  - `/readyz != 200` -> `page`
+  - HTTP 5xx rate `> 5%` (min 10 requests) -> `page`
+  - HTTP p95 bucket `> 5.0s` (min 10 requests) -> `page`
+  - Grounding reject rate `> 20%` (min 5 checks) -> `warn`
+  - Quota exhausted total `> 50` -> `warn`

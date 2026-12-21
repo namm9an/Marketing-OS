@@ -11,5 +11,5 @@ graceful_timeout = 15
 keepalive = 5
 max_requests = 2000
 max_requests_jitter = 200
-accesslog = "-"
+accesslog = None
 errorlog = "-"

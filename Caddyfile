@@ -10,6 +10,11 @@
         -Server
     }
 
+    @metrics {
+        path /metrics
+    }
+    respond @metrics 403
+
     @sse {
         path /api/v1/*/stream /api/v1/jobs/*/events
     }
