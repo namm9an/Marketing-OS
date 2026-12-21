@@ -102,12 +102,23 @@ jobs:
 
             echo "Deploying ${NEW_IMAGE} (previous: ${PREV_IMAGE:-none})..."
             export APP_IMAGE="${NEW_IMAGE}"
-            docker compose pull marketing-os
-            docker compose up -d --no-build --remove-orphans
+            COMPOSE_ARGS=""
+            if [ -f docker-compose.prod.yml ]; then
+              COMPOSE_ARGS="-f docker-compose.prod.yml"
+              docker compose ${COMPOSE_ARGS} pull api worker
+              docker compose ${COMPOSE_ARGS} up -d postgres redis
+              docker compose ${COMPOSE_ARGS} run --rm api sh -c "alembic upgrade head && python -m app.db.bootstrap"
+              docker compose ${COMPOSE_ARGS} up -d --no-build --remove-orphans api worker caddy
+              TARGET_SVC="api"
+            else
+              docker compose pull marketing-os
+              docker compose up -d --no-build --remove-orphans
+              TARGET_SVC="marketing-os"
+            fi
 
             HEALTHY=false
             for attempt in $(seq 1 24); do
-              CID=$(docker compose ps -a -q marketing-os || true)
+              CID=$(docker compose ${COMPOSE_ARGS} ps -a -q "${TARGET_SVC}" || true)
               STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$CID" 2>/dev/null || echo "starting")
               STATE=$(docker inspect --format='{{.State.Status}}' "$CID" 2>/dev/null || echo "unknown")
               if [ "$STATUS" = "healthy" ]; then
@@ -126,7 +137,7 @@ jobs:
               echo "Health check failed — rolling back to ${PREV_IMAGE:-previous image}..."
               if [ -n "$PREV_IMAGE" ]; then
                 export APP_IMAGE="$PREV_IMAGE"
-                docker compose up -d --no-build --remove-orphans
+                docker compose ${COMPOSE_ARGS} up -d --no-build --remove-orphans
               fi
               exit 1
             fi

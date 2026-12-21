@@ -14,6 +14,8 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && rm -rf /usr/local/lib/python3.11/ensurepip
 
 COPY app/ app/
+COPY alembic.ini ./
+COPY migrations/ migrations/
 COPY gunicorn.conf.py ./
 
 # Keep application code root-owned (read-only to runtime user); grant write access only to data dir

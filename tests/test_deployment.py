@@ -212,3 +212,51 @@ def test_readyz_and_api_health_return_503_when_db_missing_or_broken(tmp_path, mo
         r_err = client.get("/api/health")
         assert r_err.status_code == 503
         assert "secret_internal_db_path_leak" not in r_err.get_data(as_text=True)
+
+
+def test_production_vps_stack_alembic_backups_and_ci_matrix_contracts():
+    assert (ROOT_DIR / "alembic.ini").is_file()
+    assert (ROOT_DIR / "migrations" / "env.py").is_file()
+    assert (ROOT_DIR / "migrations" / "versions" / "001_initial_schema.py").is_file()
+    assert (ROOT_DIR / "Caddyfile").is_file()
+    assert (ROOT_DIR / "scripts" / "backup_pg.sh").is_file()
+    assert (ROOT_DIR / "scripts" / "restore_pg.sh").is_file()
+    assert (ROOT_DIR / "docs" / "runbook.md").is_file()
+
+    prod = yaml.safe_load((ROOT_DIR / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+    svcs = prod["services"]
+    assert {"caddy", "postgres", "redis", "api", "worker"}.issubset(svcs.keys())
+    assert "pgvector/pgvector:pg16" in svcs["postgres"]["image"]
+    assert "redis:7-alpine" in svcs["redis"]["image"]
+    assert "noeviction" in svcs["redis"]["command"]
+    assert "shared_buffers=2GB" in svcs["postgres"]["command"]
+    assert any("LANGGRAPH_STRICT_MSGPACK=true" in e for e in svcs["api"]["environment"])
+    assert svcs["api"]["read_only"] is True
+    assert svcs["worker"]["read_only"] is True
+    # API and worker must have outbound network (edge) for Gemini; DB and Redis stay internal-only
+    assert "edge" in svcs["api"]["networks"] and "internal" in svcs["api"]["networks"]
+    assert "edge" in svcs["worker"]["networks"] and "internal" in svcs["worker"]["networks"]
+    assert svcs["postgres"]["networks"] == ["internal"]
+    assert svcs["redis"]["networks"] == ["internal"]
+
+    restore_sh = (ROOT_DIR / "scripts" / "restore_pg.sh").read_text(encoding="utf-8")
+    assert "DOCKER_COMPOSE_FILE" in restore_sh
+    backup_sh_check = (ROOT_DIR / "scripts" / "backup_pg.sh").read_text(encoding="utf-8")
+    assert "TMP_FILE=" in backup_sh_check and "mv \"${TMP_FILE}\"" in backup_sh_check
+
+    ci = yaml.safe_load((ROOT_DIR / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    assert "backend-postgres-redis" in ci["jobs"]
+    pg_job = ci["jobs"]["backend-postgres-redis"]
+    assert "pgvector/pgvector:pg16" in pg_job["services"]["postgres"]["image"]
+    assert "redis:7-alpine" in pg_job["services"]["redis"]["image"]
+
+    caddy = (ROOT_DIR / "Caddyfile").read_text(encoding="utf-8")
+    assert "Strict-Transport-Security" in caddy
+    assert "flush_interval -1" in caddy
+
+    backup_sh = (ROOT_DIR / "scripts" / "backup_pg.sh").read_text(encoding="utf-8")
+    assert "pg_dump" in backup_sh and "pg_restore --list" in backup_sh and "compat.objectstorage" in backup_sh
+
+    dockerfile = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY alembic.ini ./" in dockerfile
+    assert "COPY migrations/ migrations/" in dockerfile

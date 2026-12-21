@@ -1,0 +1,24 @@
+# Caddy reverse proxy with automatic Let's Encrypt HTTPS for Assay on Oracle Cloud ARM64 VPS.
+{$APP_DOMAIN:localhost} {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    @sse {
+        path /api/v1/*/stream /api/v1/jobs/*/events
+    }
+    reverse_proxy @sse api:10000 {
+        flush_interval -1
+        transport http {
+            read_timeout 240s
+        }
+    }
+
+    reverse_proxy api:10000
+}

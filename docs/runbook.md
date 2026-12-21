@@ -1,0 +1,85 @@
+# Assay / Marketing OS — Oracle Cloud Always Free ARM64 Production Runbook
+
+Target footprint: **Oracle Cloud Infrastructure (OCI) Always Free Ampere A1 (`2 OCPUs`, `12 GB RAM`, `$0/month`)** running `docker-compose.prod.yml` (`caddy`, `api`, `worker`, `postgres:16 + pgvector`, `redis:7-alpine`).
+
+## 1. Initial Provisioning (One-Time)
+1. Provision an OCI Ampere A1 Ubuntu 24.04 ARM64 VM (`2 OCPUs`, `12 GB RAM`, `50 GB` boot volume).
+2. Open OCI VCN Security List ingress **only** on TCP `80`, `443`, and restricted SSH `22`. Never expose `5432`, `6379`, or `10000` publicly.
+3. Install Docker Engine + Compose plugin and create `/opt/assay`.
+4. Copy `docker-compose.prod.yml`, `Caddyfile`, `scripts/backup_pg.sh`, and `scripts/restore_pg.sh` into `/opt/assay`.
+5. Create `/opt/assay/.env` (`chmod 600 .env`) with strong secrets:
+   ```dotenv
+   APP_DOMAIN=assay.example.com
+   APP_IMAGE=ghcr.io/namm9an/marketing-os:latest
+   POSTGRES_DB=assay
+   POSTGRES_USER=assay
+   POSTGRES_PASSWORD=<generate-32-char-random>
+   REDIS_PASSWORD=<generate-32-char-random>
+   ADMIN_USER=admin
+   ADMIN_PASSWORD=<generate-strong-password>
+   REVIEWER_USER=cmo
+   REVIEWER_PASSWORD=<generate-strong-password>
+   GEMINI_API_KEY=<your-key>
+   ALLOWED_ORIGINS=https://assay.example.com
+   EMBEDDING_PROVIDER=gemini
+   # Optional off-host OCI Object Storage (Always Free 20 GB bucket via S3 compatibility API)
+   OCI_NAMESPACE=<tenancy-namespace>
+   OCI_REGION=ap-mumbai-1
+   OCI_BACKUP_BUCKET=assay-pg-backups
+   AWS_ACCESS_KEY_ID=<oci-customer-secret-key-id>
+   AWS_SECRET_ACCESS_KEY=<oci-customer-secret-key>
+   ```
+
+## 2. First Start & Optional SQLite Migration
+```bash
+cd /opt/assay
+docker compose -f docker-compose.prod.yml pull
+docker compose -f docker-compose.prod.yml up -d postgres redis
+# Wait until healthy, then run migrations & bootstrap via API container:
+docker compose -f docker-compose.prod.yml up -d api worker caddy
+```
+To import historical clean data from SQLite:
+```bash
+python tools/migrate_sqlite_to_pg.py --sqlite-path app/data/marketing_os.db --pg-url "$DATABASE_URL" --dry-run
+python tools/migrate_sqlite_to_pg.py --sqlite-path app/data/marketing_os.db --pg-url "$DATABASE_URL"
+```
+
+## 3. Standard Release & Deploy
+1. Automated CD (`.github/workflows/deploy.yml`) builds `linux/arm64`, pushes an immutable SHA tag to GHCR, runs `alembic upgrade head && python -m app.db.bootstrap`, restarts `api` + `worker`, and verifies `/readyz` returns `200`.
+2. Manual deploy:
+   ```bash
+   export APP_IMAGE=ghcr.io/namm9an/marketing-os:<commit-sha>
+   docker compose -f docker-compose.prod.yml pull api worker
+   docker compose -f docker-compose.prod.yml run --rm api sh -c "alembic upgrade head && python -m app.db.bootstrap"
+   docker compose -f docker-compose.prod.yml up -d --no-build api worker
+   ```
+
+## 4. Rollback
+If `/readyz` fails after deploy:
+```bash
+export APP_IMAGE=ghcr.io/namm9an/marketing-os:<previous-good-sha>
+docker compose -f docker-compose.prod.yml up -d --no-build api worker
+```
+If a schema migration caused the failure, roll back the migration explicitly before starting the older image:
+```bash
+docker compose -f docker-compose.prod.yml run --rm api alembic downgrade -1
+```
+
+## 5. Automated Daily Backups (OCI Object Storage Always Free 20 GB)
+Install a daily host cron (`0 3 * * *` UTC):
+```cron
+0 3 * * * DOCKER_COMPOSE_FILE=/opt/assay/docker-compose.prod.yml BACKUP_DIR=/opt/assay/backups /opt/assay/scripts/backup_pg.sh >> /var/log/assay-backup.log 2>&1
+```
+
+## 6. Monthly Restore Drill (Non-Destructive)
+```bash
+createdb -h postgres -U assay assay_restore_drill
+scripts/restore_pg.sh /opt/assay/backups/assay_assay_<timestamp>.dump --target-db assay_restore_drill
+psql -h postgres -U assay -d assay_restore_drill -c "SELECT count(*) FROM knowledge_units;"
+dropdb -h postgres -U assay assay_restore_drill
+```
+
+## 7. Troubleshooting
+- **Liveness vs readiness:** `/healthz` checks Gunicorn only (`200`); `/readyz` checks PostgreSQL schema + Redis `PING` (`503` if either is down).
+- **Orphaned async jobs after worker crash:** Restarting `worker` automatically invokes `recover_orphaned_jobs()`, moving stuck items from `assay:jobs:processing` back to `assay:jobs:queue`.
+- **Memory headroom on 12 GB VPS:** Caps sum to ~9 GB (`postgres 4g`, `api 2g`, `worker 2g`, `redis 768m`, `caddy 256m`), leaving ~3 GB for OS page cache and burst spikes. Redis uses `noeviction` so active sessions, quotas, and queued jobs are never silently dropped.
