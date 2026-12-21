@@ -168,7 +168,7 @@ def admit_conn(
         # and promote in place rather than accumulating identical rows.
         conn.execute(
             "UPDATE memories SET hit_count = hit_count + 1, "
-            "last_used_at = datetime('now'), tier = 'semantic' "
+            "last_used_at = CURRENT_TIMESTAMP, tier = 'semantic' "
             "WHERE id = ? AND tenant_id = ?",
             (exact["id"], eff_tenant),
         )
@@ -258,8 +258,7 @@ def admit(
             conn.execute("COMMIT")
             return verdict
         except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
+            store.safe_rollback(conn)
             raise
     finally:
         conn.close()

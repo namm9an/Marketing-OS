@@ -133,8 +133,36 @@ class Settings(BaseSettings):
     LANGFUSE_SECRET_KEY: str = Field(default="", description="LangFuse secret key")
     LANGFUSE_HOST: str = Field(default="https://cloud.langfuse.com", description="LangFuse host endpoint")
 
-    # Database: DB_PATH is the single source of truth for sqlite3 connections
+    # Database: DB_PATH is the SQLite fallback; DATABASE_URL enables PostgreSQL + pgvector
     DB_PATH: Path = Field(default=DEFAULT_DB_PATH, description="SQLite database path")
+    DATABASE_URL: str = Field(
+        default="",
+        description="PostgreSQL connection URI; empty falls back to SQLite DB_PATH",
+    )
+    REDIS_URL: str = Field(
+        default="",
+        description="Redis 7 connection URI; empty falls back to DB-backed state/quotas",
+    )
+    PG_POOL_MIN: int = Field(default=1, ge=1, le=50, description="Minimum PostgreSQL pool size")
+    PG_POOL_MAX: int = Field(default=10, ge=1, le=100, description="Maximum PostgreSQL pool size")
+    EMBEDDING_PROVIDER: str = Field(
+        default="gemini",
+        description="Embedding provider: gemini | local_hash | none",
+    )
+    EMBEDDING_MODEL: str = Field(
+        default="gemini-embedding-001",
+        description="Embedding model identifier matching EMBEDDING_DIM",
+    )
+    EMBEDDING_DIM: int = Field(
+        default=768,
+        ge=1,
+        le=4096,
+        description="Vector embedding dimension matching pgvector schema",
+    )
+    JOB_EXECUTION_MODE: str = Field(
+        default="auto",
+        description="Async job execution mode: auto | thread | redis",
+    )
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":

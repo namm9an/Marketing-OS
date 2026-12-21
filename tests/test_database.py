@@ -457,3 +457,219 @@ def test_targeted_sqlite_contention_and_recovery():
         assert edge_count > 0
     finally:
         conn.close()
+
+
+def test_backend_qmark_converter_hybrid_row_and_jsonb_helpers():
+    from app.db.backend import HybridRow, _qmark_to_pyformat, db_bool, safe_json_loads
+
+    sql = "SELECT * FROM ku WHERE note = 'why? 50%' AND org ILIKE '%(us)%' AND id = ?"
+    converted = _qmark_to_pyformat(sql)
+    assert "'why? 50%%'" in converted
+    assert "'%%(us)%%'" in converted
+    assert converted.endswith("AND id = %s")
+
+    row = HybridRow(("id", "count"), ("abc", 3), {"id": 0, "count": 1})
+    assert row["id"] == "abc"
+    assert row[1] == 3
+    a, b = row
+    assert (a, b) == ("abc", 3)
+    assert dict(row) == {"id": "abc", "count": 3}
+
+    assert db_bool(True, "postgres") is True
+    assert db_bool(False, "sqlite") == 0
+    assert safe_json_loads({"already": "decoded"}, {}) == {"already": "decoded"}
+    assert safe_json_loads("[1,2]", []) == [1, 2]
+    assert safe_json_loads("{bad", {"fallback": 1}) == {"fallback": 1}
+
+
+def test_embeddings_format_local_hash_and_reciprocal_rank_fusion(monkeypatch):
+    from unittest.mock import patch
+    import httpx
+    from app.core.config import settings
+    from app.db.embeddings import embed_text, format_pgvector, local_hash_embedding, reciprocal_rank_fusion, reset_embedding_circuit
+
+    vec = local_hash_embedding("NVIDIA B200 Blackwell cluster pricing", dim=768)
+    assert len(vec) == 768
+    lit = format_pgvector(vec, expected_dim=768)
+    assert lit.startswith("[") and lit.endswith("]")
+    with pytest.raises(ValueError):
+        format_pgvector([0.1, 0.2], expected_dim=768)
+    with pytest.raises(ValueError):
+        format_pgvector([float("nan")] * 768, expected_dim=768)
+
+    fused = reciprocal_rank_fusion(["d1", "d2", "d3"], ["d3", "d1", "d4"], k=60)
+    assert fused[0] in ("d1", "d3")
+    assert set(fused) == {"d1", "d2", "d3", "d4"}
+
+    # Circuit-breaker opens after first transport error so bulk seeds never stall
+    reset_embedding_circuit()
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "gemini")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-fake-key-for-circuit-check")
+    calls = {"n": 0}
+
+    def _boom(*_a, **_kw):
+        calls["n"] += 1
+        raise httpx.ConnectError("offline")
+
+    with patch.object(httpx.Client, "post", side_effect=_boom):
+        assert embed_text("first query") is None
+        assert embed_text("second query") is None
+        assert embed_text("third query") is None
+    assert calls["n"] == 1
+    reset_embedding_circuit()
+
+
+def test_pg_adapter_close_rolls_back_before_pool_return():
+    from unittest.mock import MagicMock
+    import psycopg.pq
+    from app.db.backend import PgConnectionAdapter
+
+    fake_pool = MagicMock()
+    fake_conn = MagicMock()
+    fake_conn.info.transaction_status = psycopg.pq.TransactionStatus.INTRANS
+    adapter = PgConnectionAdapter(fake_pool, fake_conn)
+    adapter.close()
+    fake_conn.rollback.assert_called_once()
+    fake_pool.putconn.assert_called_once_with(fake_conn)
+
+
+def test_postgres_alembic_fks_hybrid_search_and_etl(monkeypatch, tmp_path):
+    import os
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not pg_url:
+        pytest.skip("TEST_DATABASE_URL not configured")
+    import sqlite3
+    import psycopg
+    from alembic import command
+    from alembic.config import Config
+    from app.core.config import settings
+    from app.db import database
+    from app.db.backend import normalize_pg_url, sqlalchemy_pg_url
+    from app.db.grounded_seed import seed_grounded_knowledge
+    from tools.migrate_sqlite_to_pg import migrate_sqlite_to_pg
+
+    monkeypatch.setattr(settings, "DATABASE_URL", pg_url)
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "local_hash")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    database.reset_db_state()
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.attributes["skip_logging_config"] = True
+    cfg.attributes["database_url"] = sqlalchemy_pg_url(pg_url)
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+
+    database.init_db(force=True)
+    seed_grounded_knowledge()
+
+    # Foreign key constraint rejects orphan decision_reviews
+    with psycopg.connect(normalize_pg_url(pg_url)) as raw:
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+            raw.execute(
+                "INSERT INTO decision_reviews (id, tenant_id, decision_id, status, reviewed_by, reason, reviewed_at) "
+                "VALUES ('orphan-rev', 'default', 'no-such-decision', 'approved', 'cmo', 'ok', NOW())"
+            )
+            raw.commit()
+
+    # Hostile tsquery punctuation must not error
+    res = database.search_knowledge_units("H100's & !(|):*", limit=5, sourced_only=True, expand_taxonomy=True)
+    assert isinstance(res, list)
+
+    # Hybrid RRF returns grounded facts and keeps ungrounded rows excluded
+    database.save_knowledge_unit(
+        id_str="ungrounded-pg-test",
+        k_class="pricing",
+        confidence="low",
+        content="Unverified H100 $0.01/hr rumor",
+        organization="RumorCorp",
+        source_url=None,
+        enriched_by="agent_note",
+    )
+    grounded_hits = database.search_knowledge_units("H100 pricing", limit=10, sourced_only=True, expand_taxonomy=True)
+    assert all(h["id"] != "ungrounded-pg-test" for h in grounded_hits)
+
+    # JSONB roundtrip preserves nested dicts & lists (unique ID across repeated runs)
+    from app.core.primitives import new_id
+    pg_dec_id = f"pg-jsonb-{new_id()}"
+    database.save_decision(
+        decision_id=pg_dec_id,
+        goal_statement="Verify JSONB roundtrip",
+        selected_option="Option A",
+        confidence="High",
+        escalated=False,
+        reasoning_source="test",
+        rationale="Solid",
+        risks="None",
+        workflow_type="run",
+        result={"nested": {"unicode": "café ₹99"}, "items": [1, 2]},
+        evidence_ids=["ev-1"],
+    )
+    fetched = database.get_decision(pg_dec_id)
+    assert fetched is not None
+    assert fetched["result"]["nested"]["unicode"] == "café ₹99"
+    assert fetched["evidence_ids"] == ["ev-1"]
+
+    # Cross-tenant ON CONFLICT guard rejects overwriting another tenant's knowledge_unit ID
+    from app.core.auth import create_tenant
+    try:
+        create_tenant("pg-other", "PG Other", "Cloud")
+    except ValueError:
+        pass
+    ku_id = f"ku-tenant-guard-{new_id()}"
+    database.save_knowledge_unit(
+        id_str=ku_id,
+        k_class="verified_internal",
+        confidence="high",
+        content="Tenant default confidential pricing roadmap details.",
+        organization="DefaultOrg",
+        source_url="https://default.example.com/internal",
+        enriched_by="verified_internal",
+        tenant_id="default",
+    )
+    with pytest.raises(ValueError, match="belongs to another tenant"):
+        database.save_knowledge_unit(
+            id_str=ku_id,
+            k_class="verified_internal",
+            confidence="high",
+            content="Attacker cross-tenant overwrite attempt content.",
+            organization="OtherOrg",
+            source_url="https://other.example.com/internal",
+            enriched_by="verified_internal",
+            tenant_id="pg-other",
+        )
+    with psycopg.connect(normalize_pg_url(pg_url)) as raw:
+        owner, body = raw.execute("SELECT tenant_id, content FROM knowledge_units WHERE id = %s", (ku_id,)).fetchone()
+        assert owner == "default"
+        assert "DefaultOrg" not in body or "confidential" in body
+
+    # ETL filters polluted rows, preserves historical created_at, and is idempotent on re-run
+    src_db = tmp_path / "etl_src.db"
+    sc = sqlite3.connect(str(src_db))
+    sc.executescript(
+        """
+        CREATE TABLE tenants (id TEXT PRIMARY KEY, slug TEXT, name TEXT, industry TEXT, is_active INTEGER);
+        CREATE TABLE knowledge_units (id TEXT PRIMARY KEY, tenant_id TEXT, organization TEXT, knowledge_class TEXT, confidence TEXT, content TEXT, source_url TEXT, enriched_by TEXT, created_at TEXT);
+        INSERT INTO tenants VALUES ('acme-etl', 'acme-etl', 'Acme ETL', 'Cloud', 1);
+        INSERT INTO tenants VALUES ('test-tenant-pytest', 'test-tenant-pytest', 'Pytest Junk', 'Cloud', 1);
+        INSERT INTO knowledge_units VALUES ('ku-clean-etl', 'global', 'Acme ETL', 'pricing', 'high', 'Acme ETL offers H100 clusters at $2.50 per hour with InfiniBand networking.', 'https://acme.example.com/pricing', 'grounded_crawler', '2025-01-15T10:00:00+00:00');
+        INSERT INTO knowledge_units VALUES ('ku-junk-etl', 'global', 'Junk', 'pricing', 'low', '404 page not found', 'https://acme.example.com/404', 'grounded_crawler', '2025-01-15T10:00:00+00:00');
+        """
+    )
+    sc.commit()
+    sc.close()
+
+    s1 = migrate_sqlite_to_pg(src_db, pg_url, compute_embeddings=True)
+    assert s1["filtered_out"]["tenants"] == 1
+    assert s1["filtered_out"]["knowledge_units"] == 1
+    assert s1["loaded_counts"]["knowledge_units"] == 1
+
+    s2 = migrate_sqlite_to_pg(src_db, pg_url, compute_embeddings=False)
+    assert s2["loaded_counts"] == s1["loaded_counts"]
+    with psycopg.connect(normalize_pg_url(pg_url)) as raw:
+        assert raw.execute("SELECT COUNT(*) FROM knowledge_units WHERE id = 'ku-clean-etl'").fetchone()[0] == 1
+        ts = raw.execute("SELECT created_at FROM knowledge_units WHERE id = 'ku-clean-etl'").fetchone()[0]
+        assert ts.year == 2025 and ts.month == 1 and ts.day == 15
+        assert raw.execute("SELECT COUNT(*) FROM knowledge_units WHERE id = 'ku-junk-etl'").fetchone()[0] == 0
+        assert raw.execute("SELECT COUNT(*) FROM tenants WHERE id = 'test-tenant-pytest'").fetchone()[0] == 0
+    database.reset_db_state()

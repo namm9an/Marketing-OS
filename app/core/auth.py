@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from app.core.config import settings
 from app.core.exceptions import PersistenceError
 from app.core.primitives import new_id
+from app.db.backend import DB_ERRORS, DB_INTEGRITY_ERRORS, conn_dialect, db_bool, get_pg_connection, is_postgres, iso_str
 from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
 
 log = logging.getLogger(__name__)
@@ -171,7 +172,9 @@ def resolve_execution_scope(
 # --- Read-Only SQLite Connection Helper (no write PRAGMAs on auth reads) -----------
 
 
-def _get_read_conn(timeout: float = 5.0) -> sqlite3.Connection:
+def _get_read_conn(timeout: float = 5.0):
+    if is_postgres():
+        return get_pg_connection(timeout=timeout)
     if not settings.DB_PATH.is_file():
         raise sqlite3.OperationalError("Authentication database is not initialized")
     conn = sqlite3.connect(str(settings.DB_PATH), timeout=timeout, isolation_level=None)
@@ -299,8 +302,8 @@ def _create_tenant_db(tid: str, clean_slug: str, clean_name: str, clean_industry
     try:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
-            "INSERT INTO tenants (id, slug, name, industry, is_active) VALUES (?, ?, ?, ?, 1)",
-            (tid, clean_slug, clean_name, clean_industry),
+            "INSERT INTO tenants (id, slug, name, industry, is_active) VALUES (?, ?, ?, ?, ?)",
+            (tid, clean_slug, clean_name, clean_industry, db_bool(True, conn_dialect(conn))),
         )
         conn.execute("COMMIT")
         return {
@@ -331,9 +334,9 @@ def create_tenant(
     tid = _validate_slug(tenant_id) if tenant_id else clean_slug
     try:
         return _create_tenant_db(tid, clean_slug, clean_name, clean_industry)
-    except sqlite3.IntegrityError as exc:
+    except DB_INTEGRITY_ERRORS as exc:
         raise ValueError(f"Tenant '{clean_slug}' already exists") from exc
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("Failed to create tenant")
         raise PersistenceError("Tenant store unavailable") from exc
 
@@ -352,6 +355,7 @@ def _get_tenant_db(key: str) -> Optional[Dict[str, Any]]:
             return None
         out = dict(row)
         out["is_active"] = bool(out["is_active"])
+        out["created_at"] = iso_str(out.get("created_at"))
         return out
     finally:
         conn.close()
@@ -363,7 +367,7 @@ def get_tenant(tenant_id_or_slug: str) -> Optional[Dict[str, Any]]:
         return None
     try:
         return _get_tenant_db(key)
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("Failed to read tenant")
         raise PersistenceError("Tenant store unavailable") from exc
 
@@ -392,7 +396,7 @@ def get_user_by_id(user_id: str, tenant_id: str) -> Optional[Dict[str, Any]]:
         return None
     try:
         return _get_user_by_id_db(user_id, tenant_id)
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("Failed to read user")
         raise PersistenceError("User store unavailable") from exc
 
@@ -413,7 +417,7 @@ def _has_any_users_db(tenant_id: str = DEFAULT_TENANT_ID) -> bool:
 def has_any_users(tenant_id: str = DEFAULT_TENANT_ID) -> bool:
     try:
         return _has_any_users_db(tenant_id)
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("Failed to check user table")
         raise PersistenceError("User store unavailable") from exc
 
@@ -445,7 +449,7 @@ def _create_user_db(
             INSERT INTO users (id, tenant_id, username, password_hash, role, is_active)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (user_id, resolved_tid, clean_user, pw_hash, role, 1 if is_active else 0),
+            (user_id, resolved_tid, clean_user, pw_hash, role, db_bool(is_active, conn_dialect(conn))),
         )
         conn.execute("COMMIT")
         return {
@@ -479,9 +483,9 @@ def create_user(
     user_id = new_id()
     try:
         return _create_user_db(user_id, tenant_id, clean_user, pw_hash, role, is_active)
-    except sqlite3.IntegrityError as exc:
+    except DB_INTEGRITY_ERRORS as exc:
         raise ValueError(f"User '{clean_user}' already exists in tenant '{tenant_id}'") from exc
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("Failed to create user")
         raise PersistenceError("User store unavailable") from exc
 
@@ -580,7 +584,7 @@ def authenticate_user(
 
     try:
         tenant, user_row, default_user_count = _lookup_auth_records(target_tenant_key, clean_user)
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("User authentication failed due to database error")
         raise PersistenceError("Authentication store unavailable") from exc
 

@@ -10,6 +10,18 @@ import threading
 from typing import List, Dict, Any, Optional
 from app.core.grounding import is_grounded_source, is_valid_corpus_content
 from app.core.config import settings
+from app.db.backend import (
+    DB_ERRORS,
+    conn_dialect,
+    db_bool,
+    get_pg_connection,
+    is_postgres,
+    is_transient_db_error,
+    iso_str,
+    safe_json_loads as _backend_safe_json_loads,
+    sqlalchemy_pg_url,
+)
+from app.db.embeddings import embed_text, format_pgvector, reciprocal_rank_fusion
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +120,48 @@ def _expand_query_terms(
         return ""
     formatted = [_format_fts5_token(t) for t in terms]
     return " OR ".join(f for f in formatted if f)
+
+
+def _expand_pg_tsquery(
+    query: str,
+    expand_taxonomy: bool = True,
+    target_org: Optional[str] = None,
+) -> str:
+    """Build a strictly sanitized PostgreSQL `to_tsquery('english', ...)` expression."""
+    raw_words = re.findall(r"[a-z0-9_]+", (query or "").lower())
+    groups: List[str] = []
+    seen = set()
+    dyn_org: Optional[str] = None
+
+    def _add_term(raw: str) -> None:
+        toks = re.findall(r"[a-z0-9_]+", (raw or "").lower())
+        if not toks:
+            return
+        expr = toks[0] if len(toks) == 1 else "(" + " <-> ".join(toks) + ")"
+        if expr not in seen:
+            seen.add(expr)
+            groups.append(expr)
+
+    for w in raw_words:
+        if expand_taxonomy:
+            expansions = _TAXONOMY_EXPANSIONS.get(w)
+            if expansions is None and w in ("our", "own"):
+                if dyn_org is None:
+                    from app.core.auth import get_current_target_org
+                    dyn_org = (target_org or get_current_target_org() or settings.TARGET_ORGANIZATION).strip().lower()
+                expansions = [dyn_org] if dyn_org else []
+            if expansions:
+                for exp in expansions:
+                    _add_term(exp)
+        if w not in _STOPWORDS and len(w) >= 2:
+            _add_term(w)
+    return " | ".join(groups)
+
+
+_KU_COLUMNS = (
+    "id, tenant_id, organization, knowledge_class, confidence, "
+    "content, source_url, enriched_by, created_at"
+)
 
 
 SCHEMA = """
@@ -401,6 +455,8 @@ CREATE INDEX IF NOT EXISTS idx_edges_ns ON edges(namespace);
 """
 
 def get_connection(timeout: float = 10.0, isolation_level: Optional[str] = ""):
+    if is_postgres():
+        return get_pg_connection(timeout=timeout)
     settings.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     busy_ms = max(100, min(int(float(timeout) * 1000), 60000))
     conn = sqlite3.connect(str(settings.DB_PATH), timeout=max(0.1, float(timeout)), isolation_level=isolation_level)
@@ -416,13 +472,13 @@ def get_connection(timeout: float = 10.0, isolation_level: Optional[str] = ""):
         raise
 
 
-def safe_rollback(conn: sqlite3.Connection) -> None:
+def safe_rollback(conn: Any) -> None:
     """Roll back only when a transaction is active so BEGIN IMMEDIATE lock errors are not masked."""
-    if conn.in_transaction:
+    if getattr(conn, "in_transaction", False):
         try:
             conn.execute("ROLLBACK")
-        except sqlite3.Error:
-            log.warning("Rollback failed during SQLite recovery", exc_info=True)
+        except DB_ERRORS:
+            log.warning("Rollback failed during database recovery", exc_info=True)
 
 _INIT_LOCK = threading.RLock()
 _INITIALIZED = False
@@ -430,11 +486,20 @@ _INITIALIZED_PATH: Optional[str] = None
 
 
 def reset_db_state():
-    """Clear the _INITIALIZED singleton flag for test fixture hermeticity."""
+    """Clear initialization singletons and close pooled backend handles for test hermeticity."""
     global _INITIALIZED, _INITIALIZED_PATH
     with _INIT_LOCK:
         _INITIALIZED = False
         _INITIALIZED_PATH = None
+    from app.db.backend import close_pg_pools
+    from app.db.redis_client import reset_redis_client
+    close_pg_pools()
+    reset_redis_client()
+    try:
+        from app.db.checkpointer import reset_checkpointer_state
+        reset_checkpointer_state()
+    except Exception:
+        log.debug("Ignoring checkpointer reset error", exc_info=True)
 
 
 import functools
@@ -444,8 +509,8 @@ import time
 
 def retry_on_locked(max_retries: int = 5, base_delay: float = 0.05, backoff_factor: float = 2.0):
     """
-    Decorator adding exponential backoff retry on SQLite write transactions
-    to eliminate 'database is locked' operational errors during concurrent bursts.
+    Decorator adding exponential backoff retry on transient SQLite lock/busy or
+    PostgreSQL deadlock/serialization errors during concurrent bursts.
     """
     def decorator(func):
         @functools.wraps(func)
@@ -455,9 +520,8 @@ def retry_on_locked(max_retries: int = 5, base_delay: float = 0.05, backoff_fact
             for attempt in range(max_retries):
                 try:
                     return func(*args, **kwargs)
-                except sqlite3.OperationalError as e:
-                    err_msg = str(e).lower()
-                    if "locked" in err_msg or "busy" in err_msg:
+                except DB_ERRORS as e:
+                    if is_transient_db_error(e):
                         last_exc = e
                         if attempt < max_retries - 1:
                             jitter = random.uniform(0.01, 0.05)
@@ -471,9 +535,53 @@ def retry_on_locked(max_retries: int = 5, base_delay: float = 0.05, backoff_fact
     return decorator
 
 
+def _init_postgres_db() -> None:
+    """Apply Alembic migrations (head) and ensure 'default' and 'global' tenants exist."""
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+
+    alembic_ini = Path(__file__).resolve().parents[2] / "alembic.ini"
+    cfg = Config(str(alembic_ini))
+    cfg.attributes["skip_logging_config"] = True
+    cfg.attributes["database_url"] = sqlalchemy_pg_url(settings.DATABASE_URL)
+    command.upgrade(cfg, "head")
+
+    conn = get_pg_connection()
+    try:
+        conn.execute("BEGIN")
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name, industry, is_active) "
+            "VALUES ('default', 'default', ?, ?, TRUE) ON CONFLICT (id) DO NOTHING",
+            (settings.TARGET_ORGANIZATION, settings.TARGET_INDUSTRY),
+        )
+        conn.execute(
+            "INSERT INTO tenants (id, slug, name, industry, is_active) "
+            "VALUES ('global', 'global', 'Global Grounded Corpus', 'Shared Reference Corpus', FALSE) "
+            "ON CONFLICT (id) DO NOTHING",
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        safe_rollback(conn)
+        raise
+    finally:
+        conn.close()
+
+
 @retry_on_locked()
 def init_db(force: bool = False):
     global _INITIALIZED, _INITIALIZED_PATH
+    if is_postgres():
+        target_key = f"pg:{settings.DATABASE_URL.strip()}"
+        with _INIT_LOCK:
+            if _INITIALIZED and _INITIALIZED_PATH == target_key and not force:
+                return
+            _init_postgres_db()
+            _INITIALIZED = True
+            _INITIALIZED_PATH = target_key
+            log.info("[PostgreSQL DB] Schema migrated to head and initialized")
+        return
+
     target_path = str(settings.DB_PATH.resolve())
     with _INIT_LOCK:
         if _INITIALIZED and _INITIALIZED_PATH == target_path and not force:
@@ -651,6 +759,7 @@ def save_decision_conn(
     from app.services.llm_service import redact_credentials
 
     eff_tenant = tenant_id or get_current_tenant_id()
+    dialect = conn_dialect(conn)
     ctx_user, ctx_uid = get_current_actor()
     eff_created_by = created_by if created_by is not None else ctx_user
     eff_created_uid = created_by_user_id if created_by_user_id is not None else ctx_uid
@@ -677,7 +786,7 @@ def save_decision_conn(
             redact_credentials(goal_statement),
             redact_credentials(selected_option),
             confidence,
-            1 if escalated else 0,
+            db_bool(escalated, dialect),
             reasoning_source,
             redact_credentials(rationale),
             redact_credentials(risks),
@@ -695,13 +804,13 @@ def save_decision_conn(
             str(source or "mock"),
             str(model or "mock-fallback"),
             str(requested_model or "gemini-3.8-flash"),
-            1 if fallback_used else 0,
+            db_bool(fallback_used, dialect),
             evidence_ids_str,
             int(invalid_evidence_ids_count or 0),
             "pending" if escalated else "unreviewed",
             total_tokens,
             finish_reason,
-            int(served_model_verified),
+            db_bool(served_model_verified, dialect),
         ),
     )
 
@@ -826,14 +935,15 @@ def get_all_decisions(
     init_db()
     conn = get_connection()
     try:
+        order_col = "seq" if conn_dialect(conn) == "postgres" else "rowid"
         if limit is not None:
             cursor = conn.execute(
-                f"SELECT {cols} FROM decisions WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                f"SELECT {cols} FROM decisions WHERE tenant_id = ? ORDER BY created_at DESC, {order_col} DESC LIMIT ? OFFSET ?",
                 (eff_tenant, limit, offset),
             )
         else:
             cursor = conn.execute(
-                f"SELECT {cols} FROM decisions WHERE tenant_id = ? ORDER BY created_at DESC, rowid DESC",
+                f"SELECT {cols} FROM decisions WHERE tenant_id = ? ORDER BY created_at DESC, {order_col} DESC",
                 (eff_tenant,),
             )
         return [_decode_decision(row) for row in cursor.fetchall()]
@@ -842,18 +952,17 @@ def get_all_decisions(
 
 
 def _safe_json_loads(raw: Any, default: Any) -> Any:
-    if not raw:
-        return default
-    try:
-        return json.loads(raw)
-    except (ValueError, TypeError):
-        return default
+    return _backend_safe_json_loads(raw, default)
 
 
 def _decode_decision(row) -> Dict[str, Any]:
     decision = dict(row)
+    decision.pop("seq", None)
     decision["fallback_used"] = bool(decision["fallback_used"])
     decision["served_model_verified"] = bool(decision["served_model_verified"])
+    decision["escalated"] = bool(decision.get("escalated"))
+    decision["created_at"] = iso_str(decision.get("created_at"))
+    decision["reviewed_at"] = iso_str(decision.get("reviewed_at"))
     ev = _safe_json_loads(decision.get("evidence_ids"), [])
     decision["evidence_ids"] = ev if isinstance(ev, list) else []
     if "result_json" in decision:
@@ -903,7 +1012,7 @@ def save_workflow_result(
         updated = _save_workflow_result_db(decision_id, workflow_type, json.dumps(_redact_value(result)), eff_tenant)
         if updated != 1:
             raise PersistenceError("The workflow result could not be stored")
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         raise PersistenceError("The workflow result could not be stored") from exc
 
 
@@ -914,6 +1023,7 @@ def get_decision(decision_id: str, tenant_id: Optional[str] = None) -> Optional[
     init_db()
     conn = get_connection()
     try:
+        order_col = "seq" if conn_dialect(conn) == "postgres" else "rowid"
         row = conn.execute(
             "SELECT * FROM decisions WHERE id = ? AND tenant_id = ?",
             (decision_id, eff_tenant),
@@ -921,10 +1031,16 @@ def get_decision(decision_id: str, tenant_id: Optional[str] = None) -> Optional[
         if row is None:
             return None
         decision = _decode_decision(row)
-        decision["reviews"] = [dict(r) for r in conn.execute(
-            "SELECT * FROM decision_reviews WHERE decision_id = ? AND tenant_id = ? ORDER BY rowid",
+        reviews = []
+        for r in conn.execute(
+            f"SELECT * FROM decision_reviews WHERE decision_id = ? AND tenant_id = ? ORDER BY {order_col}",
             (decision_id, eff_tenant),
-        )]
+        ):
+            rd = dict(r)
+            rd.pop("seq", None)
+            rd["reviewed_at"] = iso_str(rd.get("reviewed_at"))
+            reviews.append(rd)
+        decision["reviews"] = reviews
         return decision
     finally:
         conn.close()
@@ -1012,7 +1128,7 @@ def review_decision(
     eff_tenant = tenant_id or get_current_tenant_id()
     try:
         return _review_decision_db(decision_id, status, reviewed_by, reason, reviewer_user_id, eff_tenant)
-    except sqlite3.Error as exc:
+    except DB_ERRORS as exc:
         log.exception("Decision review persistence failed")
         raise PersistenceError("Could not persist decision review") from exc
 
@@ -1051,6 +1167,14 @@ def save_knowledge_unit(
     else:
         eff_tenant = tenant_id
     init_db()
+    safe_content = redact_credentials(content)
+    use_pg = is_postgres()
+    vec_literal: Optional[str] = None
+    if use_pg:
+        vec = embed_text(f"{organization} {k_class} {safe_content}", task_type="RETRIEVAL_DOCUMENT")
+        if vec is not None:
+            vec_literal = format_pgvector(vec)
+
     conn = get_connection(isolation_level=None)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -1061,29 +1185,213 @@ def save_knowledge_unit(
         if existing is not None and existing["tenant_id"] != eff_tenant:
             safe_rollback(conn)
             raise ValueError(f"knowledge_unit id {id_str!r} belongs to another tenant")
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO knowledge_units
-            (id, tenant_id, organization, knowledge_class, confidence, content, source_url, enriched_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                id_str,
-                eff_tenant,
-                organization,
-                k_class,
-                confidence,
-                redact_credentials(content),
-                source_url,
-                enriched_by,
-            ),
-        )
+        if conn_dialect(conn) == "postgres":
+            cur = conn.execute(
+                """
+                INSERT INTO knowledge_units
+                (id, tenant_id, organization, knowledge_class, confidence, content, source_url, enriched_by, embedding)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::vector)
+                ON CONFLICT (id) DO UPDATE SET
+                    organization = EXCLUDED.organization,
+                    knowledge_class = EXCLUDED.knowledge_class,
+                    confidence = EXCLUDED.confidence,
+                    content = EXCLUDED.content,
+                    source_url = EXCLUDED.source_url,
+                    enriched_by = EXCLUDED.enriched_by,
+                    embedding = EXCLUDED.embedding
+                WHERE knowledge_units.tenant_id = EXCLUDED.tenant_id
+                """,
+                (
+                    id_str,
+                    eff_tenant,
+                    organization,
+                    k_class,
+                    confidence,
+                    safe_content,
+                    source_url,
+                    enriched_by,
+                    vec_literal,
+                ),
+            )
+            if cur.rowcount == 0:
+                safe_rollback(conn)
+                raise ValueError(f"knowledge_unit id {id_str!r} belongs to another tenant")
+        else:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO knowledge_units
+                (id, tenant_id, organization, knowledge_class, confidence, content, source_url, enriched_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    id_str,
+                    eff_tenant,
+                    organization,
+                    k_class,
+                    confidence,
+                    safe_content,
+                    source_url,
+                    enriched_by,
+                ),
+            )
         conn.execute("COMMIT")
     except Exception:
         safe_rollback(conn)
         raise
     finally:
         conn.close()
+
+
+def _decode_ku_row(row) -> Dict[str, Any]:
+    out = dict(row)
+    out["created_at"] = iso_str(out.get("created_at"))
+    return out
+
+
+def _search_knowledge_units_pg(
+    conn,
+    *,
+    query: str,
+    limit: int,
+    sourced_only: bool,
+    expand_taxonomy: bool,
+    eff_tenant: str,
+    target_org: Optional[str],
+    q_vec: Optional[List[float]] = None,
+) -> List[Dict[str, Any]]:
+    from app.core.auth import GLOBAL_TENANT_ID
+    from app.core.exceptions import PersistenceError
+
+    grounded_clause = " AND is_grounded = TRUE" if sourced_only else ""
+    grounded_clause_k = " AND k.is_grounded = TRUE" if sourced_only else ""
+    if not query:
+        rows = conn.execute(
+            f"SELECT {_KU_COLUMNS} FROM knowledge_units WHERE tenant_id IN (?, ?){grounded_clause} "
+            f"ORDER BY created_at DESC LIMIT ?",
+            (GLOBAL_TENANT_ID, eff_tenant, limit),
+        ).fetchall()
+        return [_decode_ku_row(r) for r in rows]
+
+    tsq = _expand_pg_tsquery(query, expand_taxonomy=expand_taxonomy, target_org=target_org)
+    if not tsq:
+        rows = conn.execute(
+            f"SELECT {_KU_COLUMNS} FROM knowledge_units WHERE tenant_id IN (?, ?){grounded_clause} "
+            f"ORDER BY created_at DESC LIMIT ?",
+            (GLOBAL_TENANT_ID, eff_tenant, limit),
+        ).fetchall()
+        return [_decode_ku_row(r) for r in rows]
+
+    hardware_text = query or ""
+    if expand_taxonomy:
+        for word in _keywords(hardware_text):
+            hardware_text += " " + " ".join(_TAXONOMY_EXPANSIONS.get(word, []))
+    hardware_terms = sorted(set(re.findall(
+        r"\b(?:A100|B200|GB200|GB300|H100|H200|GH200|L40S?|L4|RTX\s*4090)\b",
+        hardware_text, re.IGNORECASE,
+    )))
+    priority_expr = "1"
+    if hardware_terms:
+        matches = " OR ".join("k.content ILIKE ?" for _ in hardware_terms)
+        priority_expr = f"CASE WHEN k.knowledge_class = 'hardware' AND ({matches}) THEN 0 ELSE 1 END"
+
+    candidate_limit = max(limit * 3, 30)
+    try:
+        lex_rows = conn.execute(
+            f"""
+            SELECT {_KU_COLUMNS},
+                   ({priority_expr}) AS hw_priority,
+                   ts_rank_cd(k.search_vector, to_tsquery('english', ?)) AS rank
+            FROM knowledge_units k
+            WHERE k.search_vector @@ to_tsquery('english', ?)
+              AND k.tenant_id IN (?, ?){grounded_clause_k}
+            ORDER BY hw_priority ASC, rank DESC
+            LIMIT ?
+            """,
+            (
+                *[f"%{term}%" for term in hardware_terms],
+                tsq,
+                tsq,
+                GLOBAL_TENANT_ID,
+                eff_tenant,
+                candidate_limit,
+            ),
+        ).fetchall()
+    except DB_ERRORS as e:
+        log.error("[PostgreSQL FTS] tsquery failed; refusing silent unranked fallback: %s", type(e).__name__)
+        raise PersistenceError("Knowledge search index unavailable") from e
+
+    # Semantic pgvector HNSW candidate search + weighted RRF.
+    # Coverage gate: skip vector fusion during partial rollouts (< 80% embedded) so
+    # un-embedded grounded rows are never outranked by a handful of newly-embedded rows.
+    vec_rows: List[Any] = []
+    if q_vec is not None:
+        vec_lit = format_pgvector(q_vec)
+        try:
+            cov_row = conn.execute(
+                f"SELECT COUNT(*) AS total, COUNT(embedding) AS embedded FROM knowledge_units k "
+                f"WHERE k.tenant_id IN (?, ?){grounded_clause_k}",
+                (GLOBAL_TENANT_ID, eff_tenant),
+            ).fetchone()
+            total_ku = int(cov_row["total"] or 0) if cov_row else 0
+            emb_ku = int(cov_row["embedded"] or 0) if cov_row else 0
+            if total_ku > 0 and emb_ku >= 0.8 * total_ku:
+                vec_rows = conn.execute(
+                    f"""
+                    SELECT {_KU_COLUMNS},
+                           ({priority_expr}) AS hw_priority
+                    FROM knowledge_units k
+                    WHERE k.embedding IS NOT NULL
+                      AND k.tenant_id IN (?, ?){grounded_clause_k}
+                    ORDER BY k.embedding <=> ?::vector ASC
+                    LIMIT ?
+                    """,
+                    (
+                        *[f"%{term}%" for term in hardware_terms],
+                        GLOBAL_TENANT_ID,
+                        eff_tenant,
+                        vec_lit,
+                        candidate_limit,
+                    ),
+                ).fetchall()
+        except DB_ERRORS as exc:
+            safe_rollback(conn)
+            log.warning("[pgvector] Semantic query failed (%s); using lexical results", type(exc).__name__)
+            vec_rows = []
+
+    if not vec_rows:
+        out = []
+        for r in lex_rows[:limit]:
+            d = _decode_ku_row(r)
+            d.pop("hw_priority", None)
+            out.append(d)
+        return out
+
+    by_id: Dict[str, Dict[str, Any]] = {}
+    hw_map: Dict[str, int] = {}
+    for r in lex_rows:
+        d = _decode_ku_row(r)
+        hw_map[d["id"]] = int(d.pop("hw_priority", 1))
+        by_id[d["id"]] = d
+    for r in vec_rows:
+        d = _decode_ku_row(r)
+        hw_val = int(d.pop("hw_priority", 1))
+        if d["id"] not in by_id:
+            by_id[d["id"]] = d
+            hw_map[d["id"]] = hw_val
+        else:
+            hw_map[d["id"]] = min(hw_map[d["id"]], hw_val)
+
+    fused_ids = reciprocal_rank_fusion(
+        [r["id"] for r in lex_rows],
+        [r["id"] for r in vec_rows],
+        k=60,
+        lexical_weight=1.0,
+        vector_weight=0.5,
+    )
+    # Preserve explicit hardware SKU priority tier above non-hardware mentions.
+    fused_ids.sort(key=lambda iid: hw_map.get(iid, 1))
+    return [by_id[iid] for iid in fused_ids[:limit]]
+
 
 def search_knowledge_units(
     query: str = "",
@@ -1093,18 +1401,31 @@ def search_knowledge_units(
     tenant_id: Optional[str] = None,
     target_org: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Search knowledge units using SQLite FTS5 BM25 engine-level ranking.
+    """Search knowledge units using FTS5 BM25 (SQLite) or tsvector + pgvector RRF (PostgreSQL).
 
     `sourced_only` restricts results to the crawled corpus (L0).
-    `expand_taxonomy` applies deterministic domain expansion before FTS5 search.
+    `expand_taxonomy` applies deterministic domain expansion before search.
     """
     from app.core.auth import GLOBAL_TENANT_ID, get_current_tenant_id
 
     eff_tenant = tenant_id or get_current_tenant_id()
     init_db()
-    agent_filter = " AND is_grounded_source(enriched_by, source_url)" if sourced_only else ""
+    # Compute embedding BEFORE checking out a pooled PG connection so slow HTTP never holds DB connections.
+    q_vec = embed_text(query, task_type="RETRIEVAL_QUERY") if (query and is_postgres()) else None
     conn = get_connection()
     try:
+        if conn_dialect(conn) == "postgres":
+            return _search_knowledge_units_pg(
+                conn,
+                query=query,
+                limit=limit,
+                sourced_only=sourced_only,
+                expand_taxonomy=expand_taxonomy,
+                eff_tenant=eff_tenant,
+                target_org=target_org,
+                q_vec=q_vec,
+            )
+        agent_filter = " AND is_grounded_source(enriched_by, source_url)" if sourced_only else ""
         match_query = (
             _expand_query_terms(query, expand_taxonomy=expand_taxonomy, target_org=target_org)
             if query
@@ -1165,16 +1486,7 @@ def get_competitor_facts(
     target_org: Optional[str] = None,
     tenant_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """The digest's 'Competitor Movement Filter': rival facts only, no internal target org or legacy noise.
-
-    Agent-enriched rows are excluded too — the digest must cite scraped, sourced
-    competitor intelligence, not our own model's earlier output (that would let a
-    synthesized claim re-enter as a 'grounded' citation).
-
-    ponytail: no time window. A real weekly delta needs Phase 7 (narrative-shift detection)
-    adding the SCD Type 2 columns and writing dated re-crawl rows first; filtering the
-    one-shot seed by created_at would return noise.
-    """
+    """The digest's 'Competitor Movement Filter': rival facts only, no internal target org or legacy noise."""
     from app.core.auth import GLOBAL_TENANT_ID, get_current_target_org, get_current_tenant_id
 
     if target_org is None:
@@ -1183,6 +1495,23 @@ def get_competitor_facts(
     init_db()
     conn = get_connection()
     try:
+        if conn_dialect(conn) == "postgres":
+            cursor = conn.execute(
+                f"""
+                SELECT {_KU_COLUMNS} FROM knowledge_units
+                WHERE tenant_id IN (?, ?)
+                  AND lower(trim(organization)) != lower(trim(?))
+                  AND lower(trim(organization)) != lower(trim(?) || ' (us)')
+                  AND organization NOT ILIKE '%(us)%'
+                  AND enriched_by = 'grounded_crawler'
+                  AND lower(coalesce(knowledge_class, '')) != 'verified_internal'
+                  AND is_grounded = TRUE
+                ORDER BY organization, knowledge_class
+                LIMIT ?
+                """,
+                (GLOBAL_TENANT_ID, eff_tenant, target_org, target_org, limit),
+            )
+            return [_decode_ku_row(row) for row in cursor.fetchall()]
         cursor = conn.execute(
             """
             SELECT * FROM knowledge_units

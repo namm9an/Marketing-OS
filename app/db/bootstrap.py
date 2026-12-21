@@ -6,15 +6,19 @@ from contextlib import closing
 
 from app.core.auth import DEFAULT_TENANT_ID, ensure_bootstrap_user
 from app.core.config import settings
+from app.db.backend import is_postgres
+from app.db.checkpointer import ensure_checkpointer_setup
 from app.db.database import get_connection, init_db
 from app.db.grounded_seed import seed_grounded_knowledge
 from app.memory.graph import CORPUS_NS, rebuild_corpus_graph
 
 
 def bootstrap(rebuild_graph: bool = False) -> None:
-    """Ensure DB directory, schema, default tenant/users, starter corpus, and corpus graph are initialized."""
-    settings.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    """Ensure DB directory, schema, checkpointer tables, default tenant/users, starter corpus, and graph."""
+    if not is_postgres():
+        settings.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     init_db()
+    ensure_checkpointer_setup()
     ensure_bootstrap_user(
         settings.ADMIN_USER,
         settings.ADMIN_PASSWORD,

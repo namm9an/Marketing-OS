@@ -26,8 +26,16 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.core.primitives import new_id
+from app.db.backend import DB_ERRORS, conn_dialect, is_postgres, iso_str, safe_json_loads
 from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
 from app.db.database import _keywords as keywords  # same tokenizer the corpus retrieval uses
+from app.db.embeddings import embed_text, format_pgvector, reciprocal_rank_fusion
+
+_MEMORY_COLUMNS = (
+    "id, tenant_id, user_id, namespace, tier, content, provenance, confidence, "
+    "source_turn_id, metadata_json, hit_count, created_at, last_used_at"
+)
+_TURN_COLUMNS = "id, tenant_id, thread_id, role, content, recalled_ids, created_at"
 
 CORPUS_NS = "corpus:global"
 TIERS = ("episodic", "semantic")
@@ -183,12 +191,12 @@ def _encode_metadata(metadata: Optional[Dict[str, Any]]) -> str:
 
 def _decode_memory_row(row) -> Dict[str, Any]:
     out = dict(row)
-    raw = out.get("metadata_json") or "{}"
-    try:
-        parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
-    except Exception:
-        parsed = {}
+    out["created_at"] = iso_str(out.get("created_at"))
+    out["last_used_at"] = iso_str(out.get("last_used_at"))
+    raw = out.get("metadata_json")
+    parsed = safe_json_loads(raw, {})
     out["metadata"] = parsed if isinstance(parsed, dict) else {}
+    out["metadata_json"] = json.dumps(out["metadata"], sort_keys=True)
     return out
 
 
@@ -213,25 +221,51 @@ def _add_memory_conn(
     if not content or not isinstance(content, str) or not content.strip():
         raise ValueError("memory content must be non-empty text")
     mem_id = new_id()
-    conn.execute(
-        """
-        INSERT INTO memories
-            (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id, metadata_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            mem_id,
-            eff_tenant,
-            user_id,
-            namespace,
-            tier,
-            redact_credentials(content.strip()),
-            provenance,
-            confidence,
-            source_turn_id,
-            _encode_metadata(metadata),
-        ),
-    )
+    safe_content = redact_credentials(content.strip())
+    enc_meta = _encode_metadata(metadata)
+    if conn_dialect(conn) == "postgres":
+        vec = embed_text(safe_content, task_type="RETRIEVAL_DOCUMENT")
+        vec_lit = format_pgvector(vec) if vec is not None else None
+        conn.execute(
+            """
+            INSERT INTO memories
+                (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id, metadata_json, embedding)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::vector)
+            """,
+            (
+                mem_id,
+                eff_tenant,
+                user_id,
+                namespace,
+                tier,
+                safe_content,
+                provenance,
+                confidence,
+                source_turn_id,
+                enc_meta,
+                vec_lit,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO memories
+                (id, tenant_id, user_id, namespace, tier, content, provenance, confidence, source_turn_id, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                mem_id,
+                eff_tenant,
+                user_id,
+                namespace,
+                tier,
+                safe_content,
+                provenance,
+                confidence,
+                source_turn_id,
+                enc_meta,
+            ),
+        )
     return mem_id
 
 
@@ -346,7 +380,7 @@ def recall_persona_rules(
         rows = [
             _decode_memory_row(r)
             for r in conn.execute(
-                "SELECT * FROM memories WHERE tenant_id = ? AND namespace = ? "
+                f"SELECT {_MEMORY_COLUMNS} FROM memories WHERE tenant_id = ? AND namespace = ? "
                 "ORDER BY created_at DESC LIMIT ?",
                 (eff_tenant, namespace, _MAX_SEARCH_CANDIDATES),
             ).fetchall()
@@ -408,7 +442,7 @@ def search_memories(
             candidates = [
                 _decode_memory_row(r)
                 for r in conn.execute(
-                    f"""SELECT * FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
+                    f"""SELECT {_MEMORY_COLUMNS} FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
                         ORDER BY created_at DESC LIMIT ?""",
                     (eff_tenant, *namespaces, _MAX_SEARCH_CANDIDATES),
                 ).fetchall()
@@ -425,12 +459,46 @@ def search_memories(
                     meta_boost = (2 if persona_hit else 0) + (1 if format_hit else 0)
                     scored.append(((hits + meta_boost, r["tier"] == "semantic"), r))
             scored.sort(key=lambda item: item[0], reverse=True)
-            rows = [r for _, r in scored[:limit]]
+            lex_rows = [r for _, r in scored]
+
+            if conn_dialect(conn) == "postgres" and is_postgres():
+                vec_rows: List[Dict[str, Any]] = []
+                q_vec = embed_text(query, task_type="RETRIEVAL_QUERY")
+                if q_vec is not None:
+                    vec_lit = format_pgvector(q_vec)
+                    try:
+                        vec_rows = [
+                            _decode_memory_row(r)
+                            for r in conn.execute(
+                                f"""SELECT {_MEMORY_COLUMNS} FROM memories
+                                    WHERE tenant_id = ? AND namespace IN ({placeholders})
+                                      AND embedding IS NOT NULL
+                                    ORDER BY embedding <=> ?::vector ASC LIMIT ?""",
+                                (eff_tenant, *namespaces, vec_lit, max(limit * 3, 15)),
+                            ).fetchall()
+                        ]
+                    except DB_ERRORS:
+                        safe_rollback(conn)
+                        vec_rows = []
+                if vec_rows:
+                    by_id = {r["id"]: r for r in lex_rows}
+                    for r in vec_rows:
+                        by_id.setdefault(r["id"], r)
+                    fused = reciprocal_rank_fusion(
+                        [r["id"] for r in lex_rows],
+                        [r["id"] for r in vec_rows],
+                        k=60,
+                    )
+                    rows = [by_id[rid] for rid in fused[:limit]]
+                else:
+                    rows = lex_rows[:limit]
+            else:
+                rows = lex_rows[:limit]
         else:
             rows = [
                 _decode_memory_row(r)
                 for r in conn.execute(
-                    f"""SELECT * FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
+                    f"""SELECT {_MEMORY_COLUMNS} FROM memories WHERE tenant_id = ? AND namespace IN ({placeholders})
                         ORDER BY created_at DESC LIMIT ?""",
                     (eff_tenant, *namespaces, limit),
                 ).fetchall()
@@ -444,7 +512,7 @@ def search_memories(
             conn.execute("BEGIN IMMEDIATE")
             try:
                 conn.executemany(
-                    "UPDATE memories SET hit_count = hit_count + 1, last_used_at = datetime('now') "
+                    "UPDATE memories SET hit_count = hit_count + 1, last_used_at = CURRENT_TIMESTAMP "
                     "WHERE id = ? AND tenant_id = ?",
                     [(rid, eff_tenant) for rid in row_ids],
                 )
@@ -457,8 +525,7 @@ def search_memories(
                 )
                 conn.execute("COMMIT")
             except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
+                safe_rollback(conn)
                 raise
             for r in rows:
                 r["hit_count"] = r.get("hit_count", 0) + 1
@@ -490,7 +557,7 @@ def get_memories(
     conn = get_connection()
     try:
         rows = conn.execute(
-            f"""SELECT * FROM memories
+            f"""SELECT {_MEMORY_COLUMNS} FROM memories
                 WHERE tenant_id = ?
                   AND id IN ({','.join('?' * len(memory_ids))})
                   AND namespace IN ({','.join('?' * len(namespaces))})""",
@@ -542,7 +609,7 @@ def list_memories(
         return [
             _decode_memory_row(r)
             for r in conn.execute(
-                "SELECT * FROM memories WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
+                f"SELECT {_MEMORY_COLUMNS} FROM memories WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
                 (eff_tenant, namespace, limit),
             ).fetchall()
         ]
@@ -609,7 +676,11 @@ def get_thread(thread_id: str, tenant_id: Optional[str] = None) -> Optional[Dict
             "SELECT * FROM threads WHERE id = ? AND tenant_id = ?",
             (thread_id, eff_tenant),
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        out = dict(row)
+        out["created_at"] = iso_str(out.get("created_at"))
+        return out
     finally:
         conn.close()
 
@@ -624,13 +695,15 @@ def list_threads(
     init_db()
     conn = get_connection()
     try:
-        return [
-            dict(r)
-            for r in conn.execute(
-                "SELECT * FROM threads WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
-                (eff_tenant, namespace, limit),
-            ).fetchall()
-        ]
+        out_rows = []
+        for r in conn.execute(
+            "SELECT * FROM threads WHERE tenant_id = ? AND namespace = ? ORDER BY created_at DESC LIMIT ?",
+            (eff_tenant, namespace, limit),
+        ).fetchall():
+            d = dict(r)
+            d["created_at"] = iso_str(d.get("created_at"))
+            out_rows.append(d)
+        return out_rows
     finally:
         conn.close()
 
@@ -694,6 +767,7 @@ def get_turns(
     init_db()
     conn = get_connection()
     try:
+        order_col = "seq" if conn_dialect(conn) == "postgres" else "rowid"
         if limit is not None:
             total_turns = conn.execute(
                 "SELECT COUNT(*) AS c FROM turns WHERE thread_id = ? AND tenant_id = ?",
@@ -701,15 +775,15 @@ def get_turns(
             ).fetchone()["c"]
             offset = max(0, total_turns - limit)
             rows = conn.execute(
-                "SELECT * FROM turns WHERE thread_id = ? AND tenant_id = ? "
-                "ORDER BY created_at ASC, rowid ASC LIMIT ? OFFSET ?",
+                f"SELECT {_TURN_COLUMNS} FROM turns WHERE thread_id = ? AND tenant_id = ? "
+                f"ORDER BY created_at ASC, {order_col} ASC LIMIT ? OFFSET ?",
                 (thread_id, eff_tenant, limit, offset),
             ).fetchall()
             start_num = offset + 1
         else:
             rows = conn.execute(
-                "SELECT * FROM turns WHERE thread_id = ? AND tenant_id = ? "
-                "ORDER BY created_at ASC, rowid ASC",
+                f"SELECT {_TURN_COLUMNS} FROM turns WHERE thread_id = ? AND tenant_id = ? "
+                f"ORDER BY created_at ASC, {order_col} ASC",
                 (thread_id, eff_tenant),
             ).fetchall()
             start_num = 1
@@ -718,13 +792,10 @@ def get_turns(
     out = []
     for idx, r in enumerate(rows):
         turn = dict(r)
+        turn["created_at"] = iso_str(turn.get("created_at"))
         turn["turn_number"] = start_num + idx
-        raw_recalled = turn.get("recalled_ids") or "[]"
-        try:
-            parsed = json.loads(raw_recalled)
-            turn["recalled_ids"] = parsed if isinstance(parsed, list) else []
-        except (ValueError, TypeError):
-            turn["recalled_ids"] = []
+        parsed = safe_json_loads(turn.get("recalled_ids"), [])
+        turn["recalled_ids"] = parsed if isinstance(parsed, list) else []
         out.append(turn)
     return out
 

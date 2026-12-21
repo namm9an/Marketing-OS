@@ -375,3 +375,41 @@ def test_sqlite_rebuild_corpus_graph_recovers_without_half_applied_rebuild():
         assert edges == count
     finally:
         conn.close()
+
+
+def test_postgres_graph_cte_cycle_immunity_and_isolation(monkeypatch):
+    import os
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not pg_url:
+        pytest.skip("TEST_DATABASE_URL not configured")
+    from app.core.config import settings
+    from app.db import database
+    from app.memory import graph, store
+
+    monkeypatch.setattr(settings, "DATABASE_URL", pg_url)
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "none")
+    database.reset_db_state()
+    database.init_db(force=True)
+
+    ns_a = store.agent_ns("branding")
+    ns_b = store.agent_ns("pr")
+    conn = database.get_connection()
+    try:
+        conn.execute("BEGIN")
+        conn.execute("DELETE FROM edges WHERE src IN ('CycA','CycB','CycC') OR dst IN ('CycA','CycB','CycC')")
+        graph._add_edge(conn, "CycA", "links", "CycB", ns_a, tenant_id="default")
+        graph._add_edge(conn, "CycB", "links", "CycC", ns_a, tenant_id="default")
+        graph._add_edge(conn, "CycC", "links", "CycA", ns_a, tenant_id="default")
+        # Duplicate edge upsert must be idempotent
+        graph._add_edge(conn, "CycA", "links", "CycB", ns_a, tenant_id="default")
+        graph._add_edge(conn, "CycB", "links", "SecretPR", ns_b, tenant_id="default")
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+    reached = graph.traverse([ns_a], ["CycA"], depth=4, tenant_id="default")
+    nodes = {r["node"]: r["depth"] for r in reached}
+    assert nodes["CycB"] == 1
+    assert nodes["CycC"] == 1
+    assert "SecretPR" not in nodes
+    database.reset_db_state()

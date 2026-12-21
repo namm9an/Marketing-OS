@@ -8,7 +8,9 @@ Phase 5 can swap directly to `PostgresSaver`.
 
 from __future__ import annotations
 
+import atexit
 import random
+import threading
 from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any, Optional
 
@@ -25,6 +27,7 @@ from langgraph.checkpoint.base import (
     writes_sort_key,
 )
 
+from app.db.backend import is_postgres, normalize_pg_url
 from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
 
 
@@ -38,11 +41,14 @@ def scoped_thread_id(tenant_id: str, thread_id: str) -> str:
 
 
 def checkpoint_exists(tenant_id: str, thread_id: str) -> bool:
-    """Return True if a checkpoint exists for `(tenant_id, thread_id)`."""
+    """Return True if a checkpoint exists for `(tenant_id, thread_id)` on active backend."""
     if not (thread_id or "").strip():
         return False
     init_db()
     key = scoped_thread_id(tenant_id, thread_id)
+    if is_postgres():
+        saver = get_active_checkpointer()
+        return saver.get_tuple({"configurable": {"thread_id": key}}) is not None
     conn = get_connection()
     try:
         row = conn.execute(
@@ -381,9 +387,156 @@ class SqliteSaver(BaseCheckpointSaver[str]):
         return f"{next_v:032}.{next_h:016}"
 
 
-_CHECKPOINTER = SqliteSaver()
+_SQLITE_SAVER = SqliteSaver()
+_PG_LOCK = threading.RLock()
+_PG_SAVER: Optional[BaseCheckpointSaver] = None
+_PG_POOL: Any = None
+_PG_URL: Optional[str] = None
+
+
+def _get_postgres_saver(*, run_setup: bool = False) -> BaseCheckpointSaver:
+    global _PG_SAVER, _PG_POOL, _PG_URL
+    from app.core.config import settings
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    target_url = normalize_pg_url(settings.DATABASE_URL)
+    with _PG_LOCK:
+        if _PG_SAVER is not None and _PG_URL == target_url and not getattr(_PG_POOL, "closed", False):
+            if run_setup:
+                _PG_SAVER.setup()  # type: ignore[attr-defined]
+            return _PG_SAVER
+        if _PG_POOL is not None:
+            try:
+                _PG_POOL.close()
+            except Exception:
+                pass
+        pool = ConnectionPool(
+            conninfo=target_url,
+            min_size=1,
+            max_size=max(2, int(settings.PG_POOL_MAX)),
+            kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 0},
+            open=True,
+            timeout=10.0,
+        )
+        saver = PostgresSaver(pool)
+        if run_setup:
+            saver.setup()
+        _PG_POOL = pool
+        _PG_SAVER = saver
+        _PG_URL = target_url
+        return saver
+
+
+def get_active_checkpointer() -> BaseCheckpointSaver:
+    """Return the concrete active saver (PostgresSaver when DATABASE_URL is Postgres, else SqliteSaver)."""
+    if is_postgres():
+        return _get_postgres_saver(run_setup=False)
+    return _SQLITE_SAVER
+
+
+def ensure_checkpointer_setup() -> None:
+    """Initialize PostgresSaver checkpoint tables when running on PostgreSQL."""
+    if is_postgres():
+        _get_postgres_saver(run_setup=True)
+
+
+def reset_checkpointer_state() -> None:
+    """Close and reset cached PostgresSaver connection pool for test hermeticity."""
+    global _PG_SAVER, _PG_POOL, _PG_URL
+    with _PG_LOCK:
+        pool = _PG_POOL
+        _PG_SAVER = None
+        _PG_POOL = None
+        _PG_URL = None
+    if pool is not None:
+        try:
+            pool.close()
+        except Exception:
+            pass
+
+
+class DynamicCheckpointer(BaseCheckpointSaver[str]):
+    """Proxy checkpointer routing dynamically to PostgresSaver or SqliteSaver."""
+
+    def get_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
+        return get_active_checkpointer().get_tuple(config)
+
+    def list(
+        self,
+        config: Optional[RunnableConfig],
+        *,
+        filter: Optional[dict[str, Any]] = None,
+        before: Optional[RunnableConfig] = None,
+        limit: Optional[int] = None,
+    ) -> Iterator[CheckpointTuple]:
+        return get_active_checkpointer().list(config, filter=filter, before=before, limit=limit)
+
+    def put(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        return get_active_checkpointer().put(config, checkpoint, metadata, new_versions)
+
+    def put_writes(
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        return get_active_checkpointer().put_writes(config, writes, task_id, task_path)
+
+    def delete_thread(self, thread_id: str) -> None:
+        return get_active_checkpointer().delete_thread(thread_id)
+
+    async def aget_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
+        return self.get_tuple(config)
+
+    async def alist(
+        self,
+        config: Optional[RunnableConfig],
+        *,
+        filter: Optional[dict[str, Any]] = None,
+        before: Optional[RunnableConfig] = None,
+        limit: Optional[int] = None,
+    ) -> AsyncIterator[CheckpointTuple]:
+        for item in self.list(config, filter=filter, before=before, limit=limit):
+            yield item
+
+    async def aput(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
+        return self.put(config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        return self.put_writes(config, writes, task_id, task_path)
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        return self.delete_thread(thread_id)
+
+    def get_next_version(self, current: Optional[str], channel: None) -> str:
+        return get_active_checkpointer().get_next_version(current, channel)
+
+
+_CHECKPOINTER = DynamicCheckpointer()
+atexit.register(reset_checkpointer_state)
 
 
 def get_checkpointer() -> BaseCheckpointSaver:
-    """Return the process-wide checkpointer (swapped to PostgresSaver in Phase 5)."""
+    """Return the process-wide dynamic checkpointer proxy."""
     return _CHECKPOINTER

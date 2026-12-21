@@ -678,3 +678,72 @@ def test_history_pagination_session_eviction_and_chat_rolling_context():
     assert "TURN_MARKER_10 " not in rendered
     assert "TURN_MARKER_28 " in rendered
     assert "TURN_MARKER_39 " in rendered
+
+
+def test_postgres_saver_hitl_interrupt_and_resume_across_workers(monkeypatch):
+    import os
+
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not pg_url:
+        pytest.skip("TEST_DATABASE_URL not configured")
+    from app.core.config import settings
+    from app.db import checkpointer, database
+    from app.db.backend import normalize_pg_url
+    from langgraph.checkpoint.postgres import PostgresSaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import Command, interrupt
+    from psycopg.rows import dict_row
+    from psycopg_pool import ConnectionPool
+    from typing import TypedDict
+
+    monkeypatch.setenv("LANGGRAPH_STRICT_MSGPACK", "true")
+    monkeypatch.setattr(settings, "DATABASE_URL", pg_url)
+    database.reset_db_state()
+    database.init_db(force=True)
+    checkpointer.ensure_checkpointer_setup()
+
+    class _HitlState(TypedDict):
+        prompt: str
+        approved: bool
+
+    def _gate(state: _HitlState):
+        decision = interrupt({"prompt": state["prompt"]})
+        return {"approved": bool(decision.get("approved"))}
+
+    builder = StateGraph(_HitlState)
+    builder.add_node("gate", _gate)
+    builder.add_edge(START, "gate")
+    builder.add_edge("gate", END)
+
+    # Worker 1 pauses at interrupt()
+    pool1 = ConnectionPool(
+        normalize_pg_url(pg_url),
+        min_size=1,
+        max_size=2,
+        kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 0},
+        open=True,
+    )
+    pool2 = ConnectionPool(
+        normalize_pg_url(pg_url),
+        min_size=1,
+        max_size=2,
+        kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 0},
+        open=True,
+    )
+    try:
+        tid = checkpointer.scoped_thread_id("default", "pg-hitl-worker-test")
+        cfg = {"configurable": {"thread_id": tid}}
+        g1 = builder.compile(checkpointer=PostgresSaver(pool1))
+        paused = g1.invoke({"prompt": "Approve launch?", "approved": False}, config=cfg)
+        assert "__interrupt__" in paused
+        assert checkpointer.checkpoint_exists("default", "pg-hitl-worker-test") is True
+        assert checkpointer.checkpoint_exists("other-tenant", "pg-hitl-worker-test") is False
+
+        # Worker 2 resumes from PostgreSQL checkpoint
+        g2 = builder.compile(checkpointer=PostgresSaver(pool2))
+        resumed = g2.invoke(Command(resume={"approved": True}), config=cfg)
+        assert resumed["approved"] is True
+    finally:
+        pool1.close()
+        pool2.close()
+        database.reset_db_state()

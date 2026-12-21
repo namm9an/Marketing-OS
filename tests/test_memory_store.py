@@ -281,3 +281,43 @@ def test_search_memories_uses_word_boundaries():
     hit_ids = [h["id"] for h in hits]
     assert m_ram in hit_ids
     assert m_program not in hit_ids
+
+
+def test_postgres_memories_threads_turns_seq_and_pgvector_recall(monkeypatch):
+    import os
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not pg_url:
+        pytest.skip("TEST_DATABASE_URL not configured")
+    from app.core.config import settings
+    from app.db import database
+
+    monkeypatch.setattr(settings, "DATABASE_URL", pg_url)
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "local_hash")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    database.reset_db_state()
+    database.init_db(force=True)
+
+    ns = store.agent_ns("social")
+    tid = store.create_thread(ns, title="Postgres seq ordering check")
+    t1 = store.add_turn(tid, "user", "First turn message", recalled_ids=["r1"])
+    t2 = store.add_turn(tid, "agent", "Second turn response", recalled_ids=["r2"])
+    turns = store.get_turns(tid)
+    assert [t["id"] for t in turns] == [t1, t2]
+    assert turns[0]["recalled_ids"] == ["r1"]
+    assert turns[1]["recalled_ids"] == ["r2"]
+
+    mid = store.add_memory(
+        ns,
+        "Prefer crisp technical evidence for enterprise CTO posts on H100 latency.",
+        metadata={"persona_id": "enterprise_cto", "content_type": "social_linkedin"},
+    )
+    recalled = store.search_memories(
+        [ns],
+        "enterprise CTO H100 latency",
+        limit=5,
+        persona_id="enterprise_cto",
+        content_type="social_linkedin",
+    )
+    assert any(r["id"] == mid for r in recalled)
+    assert recalled[0]["metadata"]["persona_id"] == "enterprise_cto"
+    database.reset_db_state()

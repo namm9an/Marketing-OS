@@ -9,7 +9,9 @@ from app.core.grounding import (
     is_valid_corpus_content,
 )
 from app.core.primitives import content_hash
+from app.db.backend import conn_dialect, is_postgres
 from app.db.database import get_connection, init_db, retry_on_locked
+from app.db.embeddings import embed_text, format_pgvector
 from app.memory.graph import replace_corpus_edges
 
 STARTER_SOURCES = Path(__file__).resolve().parents[1] / "data" / "starter_sources.json"
@@ -55,6 +57,12 @@ def seed_grounded_knowledge(*, only_if_empty: bool = False):
     """Refresh managed sources. On startup, skip a starter set that already matches."""
     rows = _read_starter_sources()
     init_db()
+    # Precompute embeddings outside any DB transaction so external HTTP never blocks PG locks.
+    precomputed_vecs = {}
+    if is_postgres():
+        for identifier, org, k_class, _conf, content, _url, _creator in rows.values():
+            vec = embed_text(f"{org} {k_class} {content}", task_type="RETRIEVAL_DOCUMENT")
+            precomputed_vecs[identifier] = format_pgvector(vec) if vec is not None else None
     with closing(get_connection()) as conn, conn:
         # Two workers must see the same corpus, search index, and graph revision.
         conn.execute("BEGIN IMMEDIATE")
@@ -73,11 +81,23 @@ def seed_grounded_knowledge(*, only_if_empty: bool = False):
         if only_if_empty and managed_ids == rows.keys():
             return
         conn.executemany("DELETE FROM knowledge_units WHERE id = ?", ((identifier,) for identifier in managed_ids))
-        conn.executemany(
-            "INSERT INTO knowledge_units (id, organization, knowledge_class, confidence, content, source_url, enriched_by) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            rows.values(),
-        )
+        if conn_dialect(conn) == "postgres":
+            pg_rows = [
+                (identifier, "global", org, k_class, conf, content, url, creator, precomputed_vecs.get(identifier))
+                for identifier, org, k_class, conf, content, url, creator in rows.values()
+            ]
+            conn.executemany(
+                "INSERT INTO knowledge_units "
+                "(id, tenant_id, organization, knowledge_class, confidence, content, source_url, enriched_by, embedding) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::vector)",
+                pg_rows,
+            )
+        else:
+            conn.executemany(
+                "INSERT INTO knowledge_units (id, organization, knowledge_class, confidence, content, source_url, enriched_by) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rows.values(),
+            )
         edges = replace_corpus_edges(conn)
     print(f"[+] Installed {len(rows)} starter observations with {edges} corpus graph edges.")
 

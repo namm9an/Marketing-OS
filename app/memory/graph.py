@@ -34,7 +34,8 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.core.primitives import new_id
-from app.db.database import get_connection, init_db, retry_on_locked
+from app.db.backend import conn_dialect
+from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
 from app.memory.store import CORPUS_NS, validate_ns
 
 log = logging.getLogger(__name__)
@@ -124,17 +125,30 @@ def _add_edge(
     provenance: str = "",
     tenant_id: str = "global",
 ) -> None:
-    conn.execute(
-        "INSERT OR IGNORE INTO edges (id, tenant_id, src, rel, dst, namespace, provenance) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (new_id(), tenant_id, src, rel, dst, namespace, provenance),
-    )
+    if conn_dialect(conn) == "postgres":
+        conn.execute(
+            "INSERT INTO edges (id, tenant_id, src, rel, dst, namespace, provenance) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT (tenant_id, src, rel, dst, namespace) DO NOTHING",
+            (new_id(), tenant_id, src, rel, dst, namespace, provenance),
+        )
+    else:
+        conn.execute(
+            "INSERT OR IGNORE INTO edges (id, tenant_id, src, rel, dst, namespace, provenance) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (new_id(), tenant_id, src, rel, dst, namespace, provenance),
+        )
 
 
 def replace_corpus_edges(conn) -> int:
     """Rebuild source-derived edges inside the caller's write transaction."""
+    grounded_filter = (
+        "is_grounded = TRUE"
+        if conn_dialect(conn) == "postgres"
+        else "is_grounded_source(enriched_by, source_url)"
+    )
     facts = conn.execute(
-        "SELECT id, organization, knowledge_class, content FROM knowledge_units "
-        "WHERE tenant_id = 'global' AND is_grounded_source(enriched_by, source_url) "
+        f"SELECT id, organization, knowledge_class, content FROM knowledge_units "
+        f"WHERE tenant_id = 'global' AND {grounded_filter} "
         "ORDER BY created_at DESC LIMIT 10000"
     ).fetchall()
     conn.execute("DELETE FROM edges WHERE namespace = ? AND tenant_id = 'global'", (CORPUS_NS,))
@@ -270,8 +284,7 @@ def anchor_memory(
             conn.execute("COMMIT")
             return entities
         except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
+            safe_rollback(conn)
             raise
     finally:
         conn.close()
@@ -300,6 +313,28 @@ SELECT node, MIN(depth) AS depth, path FROM walk WHERE depth > 0 GROUP BY node
 """
 
 
+_TRAVERSE_SQL_PG = """
+WITH RECURSIVE
+  scoped(a, rel, b) AS (
+      SELECT src, rel, dst FROM edges WHERE namespace = ANY(?::text[]) AND tenant_id IN ('global', ?)
+      UNION ALL
+      SELECT dst, rel, src FROM edges WHERE namespace = ANY(?::text[]) AND tenant_id IN ('global', ?)
+  ),
+  walk(node, depth, path, path_arr) AS (
+      SELECT u.seed, 0, u.seed, ARRAY[u.seed]::text[]
+      FROM unnest(?::text[]) AS u(seed)
+      UNION ALL
+      SELECT s.b, w.depth + 1, w.path || ' > ' || s.b, w.path_arr || s.b
+      FROM walk w JOIN scoped s ON s.a = w.node
+      WHERE w.depth < ? AND NOT (s.b = ANY(w.path_arr))
+  )
+SELECT DISTINCT ON (node) node, depth, path
+FROM walk
+WHERE depth > 0
+ORDER BY node, depth ASC, path ASC
+"""
+
+
 def traverse(
     namespaces: List[str],
     seeds: List[str],
@@ -319,13 +354,19 @@ def traverse(
         validate_ns(ns)
         _resolve_tenant(namespace=ns, tenant_id=eff_tenant)
     init_db()
-    placeholders = ",".join("?" * len(namespaces))
-    sql = _TRAVERSE_SQL.format(ns=placeholders)
     conn = get_connection()
     try:
-        rows = conn.execute(
-            sql, (*namespaces, eff_tenant, *namespaces, eff_tenant, json.dumps(seeds), depth)
-        ).fetchall()
+        if conn_dialect(conn) == "postgres":
+            rows = conn.execute(
+                _TRAVERSE_SQL_PG,
+                (list(namespaces), eff_tenant, list(namespaces), eff_tenant, list(seeds), depth),
+            ).fetchall()
+        else:
+            placeholders = ",".join("?" * len(namespaces))
+            sql = _TRAVERSE_SQL.format(ns=placeholders)
+            rows = conn.execute(
+                sql, (*namespaces, eff_tenant, *namespaces, eff_tenant, json.dumps(seeds), depth)
+            ).fetchall()
     finally:
         conn.close()
     return sorted((dict(r) for r in rows), key=lambda r: (r["depth"], r["node"]))
