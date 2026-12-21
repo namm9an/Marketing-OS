@@ -611,8 +611,14 @@ def api_logout():
     return resp
 
 
+from app.db.backend import check_pg_ready, is_postgres
+from app.db.redis_client import check_redis_ready, is_redis_enabled
+
+
 def _check_db_ready() -> bool:
-    """Verify SQLite DB file exists, is reachable read-only within 2s, and has core schema tables."""
+    """Verify database connectivity (PostgreSQL or SQLite) and core schema tables within 2s."""
+    if is_postgres():
+        return check_pg_ready(timeout=2.0)
     if not settings.DB_PATH.is_file():
         return False
     try:
@@ -629,6 +635,20 @@ def _check_db_ready() -> bool:
         return False
 
 
+def _readiness_payload() -> Tuple[Dict[str, Any], int]:
+    db_ok = _check_db_ready()
+    redis_used = is_redis_enabled()
+    redis_ok = check_redis_ready() if redis_used else True
+    all_ok = db_ok and redis_ok
+    payload: Dict[str, Any] = {
+        "status": "ready" if all_ok else "unhealthy",
+        "database": "connected" if db_ok else "unavailable",
+    }
+    if redis_used:
+        payload["redis"] = "connected" if redis_ok else "unavailable"
+    return payload, (200 if all_ok else 503)
+
+
 @app.route("/healthz", methods=["GET"])
 def healthz():
     """Fast process liveness probe (zero database or external dependency calls)."""
@@ -639,28 +659,28 @@ def healthz():
 
 @app.route("/readyz", methods=["GET"])
 def readyz():
-    """Readiness probe verifying database connectivity and core schema tables."""
-    if _check_db_ready():
-        resp = jsonify({"status": "ready", "database": "connected"})
-        resp.headers["Cache-Control"] = "no-store"
-        return resp, 200
-    resp = jsonify({"status": "unhealthy", "database": "unavailable"})
+    """Readiness probe verifying database (and Redis when configured) connectivity."""
+    payload, status = _readiness_payload()
+    resp = jsonify(payload)
     resp.headers["Cache-Control"] = "no-store"
-    return resp, 503
+    return resp, status
 
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    ready = _check_db_ready()
-    payload = {
+    probe, status = _readiness_payload()
+    ready = status == 200
+    payload: Dict[str, Any] = {
         "status": "healthy" if ready else "degraded",
-        "database": "connected" if ready else "unavailable",
+        "database": probe["database"],
         "version": settings.VERSION,
         "project": settings.PROJECT_NAME,
     }
+    if "redis" in probe:
+        payload["redis"] = probe["redis"]
     resp = jsonify(payload)
     resp.headers["Cache-Control"] = "no-store"
-    return resp, (200 if ready else 503)
+    return resp, status
 
 
 def _wants_async(data: Dict[str, Any]) -> bool:
@@ -703,18 +723,18 @@ def _run_idempotent(payload_dict: Dict[str, Any], fn: Callable[[], Tuple[Dict[st
     try:
         result = fn()
     except Exception:
-        idempotency_store.abort(tid, user_scope, route_key, idem_key)
+        idempotency_store.abort(tid, user_scope, route_key, idem_key, request_hash=req_hash)
         raise
 
     if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], Response):
-        idempotency_store.abort(tid, user_scope, route_key, idem_key)
+        idempotency_store.abort(tid, user_scope, route_key, idem_key, request_hash=req_hash)
         return result
 
     body, status, headers = result
     if 200 <= status < 300:
-        idempotency_store.complete(tid, user_scope, route_key, idem_key, status, body)
+        idempotency_store.complete(tid, user_scope, route_key, idem_key, status, body, request_hash=req_hash)
     else:
-        idempotency_store.abort(tid, user_scope, route_key, idem_key)
+        idempotency_store.abort(tid, user_scope, route_key, idem_key, request_hash=req_hash)
     resp = jsonify(body)
     resp.status_code = status
     for k, v in headers.items():
@@ -722,8 +742,13 @@ def _run_idempotent(payload_dict: Dict[str, Any], fn: Callable[[], Tuple[Dict[st
     return resp, status
 
 
-def _dispatch_async_job(job_type: str, fn: Callable[[], Dict[str, Any]]) -> Tuple[Dict[str, Any], int, Dict[str, str]]:
-    """Create a persistent SQLite job, transfer quota reservation ownership, and return 202 Accepted."""
+def _dispatch_async_job(
+    job_type: str,
+    fn: Callable[[], Dict[str, Any]],
+    *,
+    payload_spec: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, Any], int, Dict[str, str]]:
+    """Create a persistent job, transfer quota reservation, and dispatch to Redis worker or thread pool."""
     tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
     uid = getattr(g, "current_user_id", None)
     uname = getattr(g, "current_user", None)
@@ -731,21 +756,56 @@ def _dispatch_async_job(job_type: str, fn: Callable[[], Dict[str, Any]]) -> Tupl
     t_org = getattr(g, "target_org", settings.TARGET_ORGANIZATION)
     t_ind = getattr(g, "target_industry", settings.TARGET_INDUSTRY)
     job = job_manager.create_job(tenant_id=tid, user_id=uid, username=uname, job_type=job_type)
-    # Transfer quota reservation ownership from HTTP thread to background job thread
+    # Transfer quota reservation ownership only AFTER enqueue/submit succeeds.
     res_id = getattr(g, "quota_reservation_id", None)
-    g.quota_reservation_id = None
-    job_manager.submit(
-        job["id"],
-        tenant_id=tid,
-        tenant_name=t_org,
-        tenant_industry=t_ind,
-        user_id=uid,
-        username=uname,
-        role=role,
-        fn=fn,
-        reservation_id=res_id,
-        deadline_seconds=settings.ASYNC_JOB_DEADLINE_SECONDS,
-    )
+    if payload_spec is not None and job_manager.should_use_redis_queue():
+        try:
+            job_manager.enqueue_redis_job(
+                job["id"],
+                job_type=job_type,
+                payload_spec=payload_spec,
+                tenant_id=tid,
+                tenant_name=t_org,
+                tenant_industry=t_ind,
+                user_id=uid,
+                username=uname,
+                role=role,
+                reservation_id=res_id,
+                deadline_seconds=settings.ASYNC_JOB_DEADLINE_SECONDS,
+            )
+            g.quota_reservation_id = None
+        except Exception:
+            try:
+                job_manager.update_job(
+                    job["id"],
+                    tid,
+                    status="failed",
+                    progress_stage="failed",
+                    error={"error": "queue_unavailable", "message": "Could not enqueue background job.", "status": 503},
+                )
+            except Exception:
+                log.exception("Failed to mark job %s failed after enqueue error", job["id"])
+            if res_id:
+                try:
+                    rate_limiter.release_reservation(res_id)
+                except Exception:
+                    log.exception("Failed to release reservation %s after enqueue error", res_id)
+                g.quota_reservation_id = None
+            raise
+    else:
+        g.quota_reservation_id = None
+        job_manager.submit(
+            job["id"],
+            tenant_id=tid,
+            tenant_name=t_org,
+            tenant_industry=t_ind,
+            user_id=uid,
+            username=uname,
+            role=role,
+            fn=fn,
+            reservation_id=res_id,
+            deadline_seconds=settings.ASYNC_JOB_DEADLINE_SECONDS,
+        )
     body = {
         "success": True,
         "job_id": job["id"],
@@ -834,7 +894,20 @@ def _execute_run(data: Dict[str, Any], *, allow_async: bool = False, validate_ou
             return res
 
         if allow_async and _wants_async(data):
-            return _dispatch_async_job("run", _work)
+            spec = {
+                "goal_statement": goal,
+                "agent_type": agent_type,
+                "provider": provider,
+                "client_ip": client_ip,
+                "request_id": req_id,
+                "tenant_id": tid,
+                "target_org": t_org,
+                "target_industry": t_ind,
+                "created_by": c_user,
+                "created_by_user_id": c_uid,
+                "social_options": social_opts,
+            }
+            return _dispatch_async_job("run", _work, payload_spec=spec)
 
         try:
             with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
@@ -1014,7 +1087,15 @@ def _execute_digest(data: Dict[str, Any], *, allow_async: bool = False, validate
             return res
 
         if allow_async and _wants_async(data):
-            return _dispatch_async_job("digest", _work)
+            spec = {
+                "provider": provider,
+                "client_ip": client_ip,
+                "request_id": req_id,
+                "tenant_id": tid,
+                "target_org": t_org,
+                "target_industry": t_ind,
+            }
+            return _dispatch_async_job("digest", _work, payload_spec=spec)
 
         try:
             with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
@@ -1211,7 +1292,20 @@ def _execute_triage(data: Dict[str, Any], *, allow_async: bool = False, validate
             return res
 
         if allow_async and _wants_async(data):
-            return _dispatch_async_job("triage", _work)
+            spec = {
+                "agents": agents,
+                "message": message,
+                "thread_id": thread_id,
+                "provider": provider,
+                "client_ip": client_ip,
+                "request_id": req_id,
+                "tenant_id": tid,
+                "target_org": t_org,
+                "target_industry": t_ind,
+                "created_by": c_user,
+                "created_by_user_id": c_uid,
+            }
+            return _dispatch_async_job("triage", _work, payload_spec=spec)
 
         try:
             with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
@@ -1347,7 +1441,7 @@ def api_v1_social_content():
             return res
 
         if _wants_async(data):
-            return _dispatch_async_job("social_content", _work)
+            return _dispatch_async_job("social_content", _work, payload_spec={"goal": goal, **kwargs})
         try:
             with request_deadline(settings.SYNC_REQUEST_DEADLINE_SECONDS):
                 return _work(), 200, {}

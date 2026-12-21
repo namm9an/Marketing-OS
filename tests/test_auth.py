@@ -498,3 +498,51 @@ def test_sqlite_backed_session_store_multi_process_persistence():
         assert row is None
     finally:
         conn.close()
+
+
+def test_redis_session_store_and_login_rate_limiter(monkeypatch):
+    import os
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
+    if not redis_url:
+        pytest.skip("TEST_REDIS_URL not configured")
+    from app.core.config import settings
+    from app.db.redis_client import reset_redis_client
+
+    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
+    reset_redis_client()
+
+    ss = SessionStore(default_ttl_seconds=60, max_sessions=2)
+    ss.reset()
+    t1 = ss.create_session("alice", user_id="u1", tenant_id="default", role="operator")
+    t2 = ss.create_session("alice", user_id="u1", tenant_id="default", role="operator")
+    assert ss.validate_session(t1)["username"] == "alice"
+    t3 = ss.create_session("bob", user_id="u2", tenant_id="default", role="admin")
+    # max_sessions=2 evicted oldest session (t1)
+    assert ss.validate_session(t1) is None
+    assert ss.validate_session(t2) is not None
+    assert ss.validate_session(t3)["role"] == "admin"
+    assert ss.revoke_user_sessions("u1") == 1
+    assert ss.validate_session(t2) is None
+    ss.reset()
+
+    ll = LoginRateLimiter(max_attempts=2, window_seconds=60, max_buckets=1)
+    ll.reset()
+    assert ll.record_failure_if_allowed("10.0.0.1", now=100.0)[0] is True
+    assert ll.record_failure_if_allowed("10.0.0.1", now=101.0)[0] is True
+    assert ll.check("10.0.0.1", now=102.0)[0] is False
+    # Fail closed: locked bucket must NOT be evicted by a new IP
+    assert ll.record_failure_if_allowed("10.0.0.2", now=103.0)[0] is False
+    assert ll.check("10.0.0.1", now=104.0)[0] is False
+    ll.record_success("10.0.0.1")
+    assert ll.check("10.0.0.1", now=105.0)[0] is True
+    ll.reset()
+
+    # Regression: user_id=None crossing max_sessions must not crash on cjson.null in Lua
+    ss_none = SessionStore(default_ttl_seconds=60, max_sessions=1)
+    ss_none.reset()
+    n1 = ss_none.create_session("anon1", user_id=None, tenant_id="default", role="viewer")
+    n2 = ss_none.create_session("anon2", user_id=None, tenant_id="default", role="viewer")
+    assert ss_none.validate_session(n1) is None
+    assert ss_none.validate_session(n2) is not None
+    ss_none.reset()
+    reset_redis_client()

@@ -625,3 +625,97 @@ def test_atomic_capacity_reservation_and_release():
     # Available capacity is now 198 (200 - 2 committed calls)
     has_cap, _ = rate_limiter.has_global_gemini_capacity(required_units=198)
     assert has_cap is True
+
+
+def test_redis_rate_limiter_lua_atomicity_and_idempotency(monkeypatch):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
+    if not redis_url:
+        pytest.skip("TEST_REDIS_URL not configured")
+    from app.core.config import settings
+    from app.core.exceptions import ConflictError
+    from app.core.idempotency import idempotency_store
+    from app.db.redis_client import reset_redis_client
+
+    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
+    reset_redis_client()
+
+    lim = RateLimiter(host_daily_limit=5, visitor_daily_limit=2, ip_daily_limit=4)
+    lim.reset()
+
+    assert lim.check_endpoint_burst("login", "1.2.3.4", limit=2, window_seconds=60, now=100.0).allowed is True
+    assert lim.check_endpoint_burst("login", "1.2.3.4", limit=2, window_seconds=60, now=101.0).allowed is True
+    assert lim.check_endpoint_burst("login", "1.2.3.4", limit=2, window_seconds=60, now=102.0).allowed is False
+
+    assert lim.acquire_visitor_action("u-redis", client_ip="5.6.7.8", units=2).allowed is True
+    assert lim.acquire_visitor_action("u-redis", client_ip="5.6.7.8", units=1).allowed is False
+
+    # 16 concurrent callers racing for 5 global units -> exactly 5 succeed
+    def _try_res(_i):
+        ok, rid, _ = lim.reserve_capacity(units=1)
+        return rid if ok else None
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(_try_res, range(16)))
+    won = [r for r in results if r is not None]
+    assert len(won) == 5
+    assert lim.consume_reservation(won[0]) is True
+    assert lim.release_reservation(won[1]) == 1
+    assert lim.has_global_gemini_capacity(required_units=1)[0] is True
+    lim.reset()
+
+    # Redis IdempotencyStore replay / mismatch / abort
+    idempotency_store.reset()
+    act, cached = idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-1", "hashA")
+    assert (act, cached) == ("execute", None)
+    with pytest.raises(ConflictError):
+        idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-1", "hashB")
+    with pytest.raises(ConflictError):
+        idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-1", "hashA")
+    idempotency_store.complete("default", "u1", "POST:/api/v1/runs", "rk-1", 200, {"ok": True}, request_hash="hashA")
+    act2, cached2 = idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-1", "hashA")
+    assert (act2, cached2) == ("replay", (200, {"ok": True}))
+
+    # Regression: stale complete() after 300s lock expiry must NOT create a request_hash='' zombie
+    from app.db.redis_client import get_redis_client
+    rc = get_redis_client()
+    idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-stale", "hashOld")
+    rc.delete(idempotency_store._redis_key("default", "u1", "POST:/api/v1/runs", "rk-stale"))
+    idempotency_store.complete("default", "u1", "POST:/api/v1/runs", "rk-stale", 200, {"stale": True}, request_hash="hashOld")
+    assert rc.get(idempotency_store._redis_key("default", "u1", "POST:/api/v1/runs", "rk-stale")) is None
+
+    # Regression: complete() with mismatched owner hash cannot overwrite another caller's in_progress lock
+    idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-owner", "hashNew")
+    idempotency_store.complete("default", "u1", "POST:/api/v1/runs", "rk-owner", 200, {"stale": True}, request_hash="hashOld")
+    with pytest.raises(ConflictError):
+        idempotency_store.begin("default", "u1", "POST:/api/v1/runs", "rk-owner", "hashNew")
+
+    idempotency_store.reset()
+    reset_redis_client()
+
+
+def test_postgres_only_quota_advisory_lock_atomicity(monkeypatch):
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    if not pg_url:
+        pytest.skip("TEST_DATABASE_URL not configured")
+    from app.core.config import settings
+    from app.db import database
+
+    monkeypatch.setattr(settings, "DATABASE_URL", pg_url)
+    monkeypatch.setattr(settings, "REDIS_URL", "")
+    database.reset_db_state()
+    database.init_db(force=True)
+
+    lim = RateLimiter(host_daily_limit=3, visitor_daily_limit=10, ip_daily_limit=10)
+    lim.reset()
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(lambda _i: lim.reserve_capacity(units=1), range(12)))
+    won = [rid for ok, rid, _ in results if ok and rid]
+    assert len(won) == 3
+    lim.reset()
+    database.reset_db_state()

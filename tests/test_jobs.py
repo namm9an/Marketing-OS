@@ -162,3 +162,95 @@ def test_gunicorn_config_is_multi_worker_gthread():
     assert mod.worker_class == "gthread"
     assert mod.threads >= 8
     assert mod.timeout >= 120
+
+
+def test_redis_reliable_queue_worker_and_orphan_recovery(monkeypatch):
+    import os
+
+    pg_url = os.environ.get("TEST_DATABASE_URL", "").strip()
+    redis_url = os.environ.get("TEST_REDIS_URL", "").strip()
+    if not pg_url or not redis_url:
+        pytest.skip("TEST_DATABASE_URL and TEST_REDIS_URL required")
+    from app.core.config import settings
+    from app.core.jobs import REDIS_JOBS_PROCESSING, REDIS_JOBS_QUEUE, JobManager
+    from app.db import database
+    from app.db.redis_client import get_redis_client, reset_redis_client
+    from app.worker import process_one_job, recover_orphaned_jobs
+
+    monkeypatch.setattr(settings, "DATABASE_URL", pg_url)
+    monkeypatch.setattr(settings, "REDIS_URL", redis_url)
+    monkeypatch.setattr(settings, "JOB_EXECUTION_MODE", "redis")
+    database.reset_db_state()
+    database.init_db(force=True)
+    reset_redis_client()
+
+    rc = get_redis_client()
+    rc.delete(REDIS_JOBS_QUEUE, REDIS_JOBS_PROCESSING)
+
+    jm = JobManager(max_workers=1)
+    job = jm.create_job(tenant_id="default", user_id="u1", username="op", job_type="run")
+    jm.enqueue_redis_job(
+        job["id"],
+        job_type="run",
+        payload_spec={"goal_statement": "Redis worker check"},
+        tenant_id="default",
+        tenant_name="Org",
+        tenant_industry="AI",
+        user_id="u1",
+        username="op",
+        role="operator",
+    )
+    ran = process_one_job(timeout=1.0, handler=lambda jt, spec: {"handled": jt, "goal": spec["goal_statement"]})
+    assert ran is True
+    done = jm.get_job(job["id"], tenant_id="default")
+    assert done is not None and done["status"] == "succeeded"
+    assert done["result"]["goal"] == "Redis worker check"
+
+    # Regression: re-executing an already terminal job must be a no-op
+    called = {"n": 0}
+    jm.execute_job_callable(
+        job["id"],
+        tenant_id="default",
+        tenant_name="Org",
+        tenant_industry="AI",
+        user_id="u1",
+        username="op",
+        role="operator",
+        fn=lambda: called.__setitem__("n", called["n"] + 1) or {"overwrite": True},
+    )
+    assert called["n"] == 0
+
+    # Simulate crashed worker leaving a message in processing list
+    rc.lpush(REDIS_JOBS_PROCESSING, '{"job_id":"orphan-1"}')
+    assert recover_orphaned_jobs() == 1
+    assert rc.llen(REDIS_JOBS_PROCESSING) == 0
+    assert rc.llen(REDIS_JOBS_QUEUE) == 1
+    rc.delete(REDIS_JOBS_QUEUE, REDIS_JOBS_PROCESSING)
+    database.reset_db_state()
+    reset_redis_client()
+
+
+def test_dispatch_async_job_marks_failed_and_releases_quota_on_enqueue_error(monkeypatch):
+    from unittest.mock import patch
+    from app import main as main_mod
+    from app.core.exceptions import PersistenceError
+    from app.core.rate_limiter import rate_limiter
+
+    ok, res_id, _ = rate_limiter.reserve_capacity(units=1)
+    assert ok and res_id
+    with main_mod.app.test_request_context("/api/v1/runs", method="POST"):
+        main_mod.g.tenant_id = "default"
+        main_mod.g.current_user_id = "u1"
+        main_mod.g.current_user = "op"
+        main_mod.g.current_role = "operator"
+        main_mod.g.target_org = "Org"
+        main_mod.g.target_industry = "AI"
+        main_mod.g.quota_reservation_id = res_id
+        with (
+            patch.object(main_mod.job_manager, "should_use_redis_queue", return_value=True),
+            patch.object(main_mod.job_manager, "enqueue_redis_job", side_effect=PersistenceError("redis down")),
+        ):
+            with pytest.raises(PersistenceError):
+                main_mod._dispatch_async_job("run", lambda: {"ok": True}, payload_spec={"goal_statement": "x"})
+        assert main_mod.g.quota_reservation_id is None
+    assert not rate_limiter._active_reservations

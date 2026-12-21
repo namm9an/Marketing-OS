@@ -12,8 +12,11 @@ import unicodedata
 from pathlib import Path
 from typing import Tuple, Optional, Dict, Any, List
 
+import json
 from app.core.exceptions import AppException, PersistenceError
+from app.db.backend import DB_ERRORS, conn_dialect, get_pg_connection, is_postgres
 from app.db.database import retry_on_locked, safe_rollback as _safe_rollback
+from app.db.redis_client import REDIS_ERRORS, get_redis_client, is_redis_enabled
 
 log = logging.getLogger(__name__)
 
@@ -150,11 +153,150 @@ def validate_prompt(text: str, max_chars: int = MAX_PROMPT_LENGTH) -> str:
     return cleaned
 
 
+_REDIS_SESS_CREATE_LUA = """
+local sess_key = KEYS[1]
+local idx_key = KEYS[2]
+local user_key = KEYS[3]
+local token_hash = ARGV[1]
+local payload = ARGV[2]
+local created_at = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local max_sessions = tonumber(ARGV[5])
+local has_user = ARGV[6]
+
+redis.call('SET', sess_key, payload, 'EX', ttl)
+redis.call('ZADD', idx_key, created_at, token_hash)
+if has_user == '1' then
+  redis.call('SADD', user_key, token_hash)
+  redis.call('EXPIRE', user_key, math.max(ttl, 86400))
+end
+
+if max_sessions > 0 then
+  local total = redis.call('ZCARD', idx_key)
+  if total > max_sessions then
+    local excess = total - max_sessions
+    local old = redis.call('ZRANGE', idx_key, 0, math.min(total - 1, excess + 16))
+    local removed = 0
+    for _, h in ipairs(old) do
+      if removed >= excess then
+        break
+      end
+      local raw = redis.call('GET', 'assay:sess:' .. h)
+      if raw then
+        local ok, obj = pcall(cjson.decode, raw)
+        if ok and obj and type(obj.user_id) == 'string' and obj.user_id ~= '' then
+          redis.call('SREM', 'assay:sess_user:' .. obj.user_id, h)
+        end
+        redis.call('DEL', 'assay:sess:' .. h)
+      end
+      redis.call('ZREM', idx_key, h)
+      removed = removed + 1
+    end
+  end
+end
+return 1
+"""
+
+_REDIS_LOGIN_RECORD_LUA = """
+local ip_zset = KEYS[1]
+local ips_z = KEYS[2]
+local locked_z = KEYS[3]
+local ip = ARGV[1]
+local now = tonumber(ARGV[2])
+local cutoff = tonumber(ARGV[3])
+local window = tonumber(ARGV[4])
+local max_attempts = tonumber(ARGV[5])
+local max_buckets = tonumber(ARGV[6])
+local member = ARGV[7]
+
+redis.call('ZREMRANGEBYSCORE', ips_z, '-inf', now)
+redis.call('ZREMRANGEBYSCORE', locked_z, '-inf', now)
+redis.call('ZREMRANGEBYSCORE', ip_zset, '-inf', cutoff)
+local cur_count = redis.call('ZCARD', ip_zset)
+if cur_count >= max_attempts then
+  local first = redis.call('ZRANGE', ip_zset, 0, 0, 'WITHSCORES')
+  local earliest = tonumber(first[2]) or now
+  local lock_exp = earliest + window
+  redis.call('ZADD', locked_z, lock_exp, ip)
+  local retry_after = math.max(1, math.floor(lock_exp - now))
+  return {0, retry_after}
+end
+
+if max_buckets > 0 and cur_count == 0 then
+  local total_ips = redis.call('ZCARD', ips_z)
+  if total_ips >= max_buckets then
+    local needed = total_ips - max_buckets + 1
+    local evicted = 0
+    local batch = redis.call('ZRANGE', ips_z, 0, total_ips - 1)
+    for _, other in ipairs(batch) do
+      if evicted >= needed then
+        break
+      end
+      if not redis.call('ZSCORE', locked_z, other) then
+        local ok_key = 'assay:login_fail:' .. other
+        redis.call('ZREMRANGEBYSCORE', ok_key, '-inf', cutoff)
+        local cnt = redis.call('ZCARD', ok_key)
+        if cnt < max_attempts then
+          redis.call('DEL', ok_key)
+          redis.call('ZREM', ips_z, other)
+          redis.call('ZREM', locked_z, other)
+          evicted = evicted + 1
+        end
+      end
+    end
+    if evicted < needed then
+      return {0, window}
+    end
+  end
+end
+
+redis.call('ZADD', ip_zset, now, member)
+local ttl_ms = math.max(1000, math.floor((window + 10) * 1000))
+redis.call('PEXPIRE', ip_zset, ttl_ms)
+local first = redis.call('ZRANGE', ip_zset, 0, 0, 'WITHSCORES')
+local earliest = tonumber(first[2]) or now
+local exp_at = earliest + window
+redis.call('ZADD', ips_z, exp_at, ip)
+redis.call('PEXPIRE', ips_z, ttl_ms)
+if cur_count + 1 >= max_attempts then
+  redis.call('ZADD', locked_z, exp_at, ip)
+  redis.call('PEXPIRE', locked_z, ttl_ms)
+end
+return {1, 0}
+"""
+
+_REDIS_LOGIN_CHECK_LUA = """
+local ip_zset = KEYS[1]
+local locked_z = KEYS[2]
+local now = tonumber(ARGV[1])
+local cutoff = tonumber(ARGV[2])
+local window = tonumber(ARGV[3])
+local max_attempts = tonumber(ARGV[4])
+local max_buckets = tonumber(ARGV[5])
+
+local cur_count = redis.call('ZCOUNT', ip_zset, '(' .. tostring(cutoff), '+inf')
+if cur_count >= max_attempts then
+  local first = redis.call('ZRANGEBYSCORE', ip_zset, '(' .. tostring(cutoff), '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+  local earliest = tonumber(first[2]) or now
+  local retry_after = math.max(1, math.floor(window - (now - earliest)))
+  return {0, retry_after}
+end
+
+if cur_count == 0 and max_buckets > 0 then
+  local locked = redis.call('ZCOUNT', locked_z, '(' .. tostring(now), '+inf')
+  if locked >= max_buckets then
+    return {0, window}
+  end
+end
+return {1, 0}
+"""
+
+
 class SessionStore:
     """
-    Cryptographically secure, SQLite-backed, expiring, and revocable server-side session store.
-    Backed by SQLite 'sessions' table to support multi-process deployments (e.g. Gunicorn workers)
-    without state desynchronization.
+    Cryptographically secure, expiring, and revocable server-side session store.
+    Uses Redis 7 when REDIS_URL is configured, PostgreSQL when DATABASE_URL is configured,
+    or WAL-mode SQLite otherwise.
     """
 
     def __init__(
@@ -166,6 +308,9 @@ class SessionStore:
         self.default_ttl = default_ttl_seconds
         self.max_sessions = max_sessions
         self._db_path = db_path
+
+    def _use_redis(self) -> bool:
+        return self._db_path is None and is_redis_enabled()
 
     @staticmethod
     def hash_token(token: str) -> str:
@@ -179,7 +324,12 @@ class SessionStore:
         from app.core.config import settings
         return settings.DB_PATH
 
-    def _get_conn(self, timeout: float = 10.0, *, read_only: bool = False) -> sqlite3.Connection:
+    def _get_conn(self, timeout: float = 10.0, *, read_only: bool = False):
+        if self._db_path is None and is_postgres():
+            from app.db.database import init_db
+            if not read_only:
+                init_db()
+            return get_pg_connection(timeout=timeout)
         if read_only:
             if not self.db_path.is_file():
                 raise sqlite3.OperationalError("Session database is not initialized")
@@ -256,6 +406,36 @@ class SessionStore:
         eff_csrf = csrf_token if csrf_token is not None else secrets.token_urlsafe(32)
         created_at = time.time()
         expires_at = created_at + ttl
+        if self._use_redis():
+            payload = json.dumps({
+                "username": username,
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "role": role,
+                "csrf_token": eff_csrf,
+                "created_at": created_at,
+                "expires_at": expires_at,
+            })
+            try:
+                client = get_redis_client()
+                user_key = f"assay:sess_user:{user_id}" if user_id else "assay:sess_user:__none__"
+                client.eval(
+                    _REDIS_SESS_CREATE_LUA,
+                    3,
+                    f"assay:sess:{token_hash}",
+                    "assay:sess_idx",
+                    user_key,
+                    token_hash,
+                    payload,
+                    str(created_at),
+                    str(max(1, int(ttl))),
+                    str(self.max_sessions),
+                    "1" if user_id else "0",
+                )
+            except REDIS_ERRORS as exc:
+                log.exception("Session creation failed due to Redis error")
+                raise PersistenceError("Session store unavailable") from exc
+            return token
         try:
             self._create_session_db(
                 token_hash,
@@ -267,7 +447,7 @@ class SessionStore:
                 role=role,
                 csrf_token=eff_csrf,
             )
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("Session creation failed due to database error")
             raise PersistenceError("Session store unavailable") from exc
         return token
@@ -315,9 +495,33 @@ class SessionStore:
             token_hash = self.hash_token(token)
         except UnicodeEncodeError:
             return None
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                raw = client.get(f"assay:sess:{token_hash}")
+                if not raw:
+                    return None
+                data = json.loads(raw)
+                if time.time() >= float(data.get("expires_at", 0)):
+                    self.revoke_session(token)
+                    return None
+                return {
+                    "username": data["username"],
+                    "user_id": data.get("user_id"),
+                    "tenant_id": data.get("tenant_id") or "default",
+                    "role": data.get("role") or "",
+                    "csrf_token": data.get("csrf_token") or "",
+                    "created_at": data["created_at"],
+                    "expires_at": data["expires_at"],
+                }
+            except REDIS_ERRORS as exc:
+                log.exception("Session validation failed due to Redis error")
+                raise PersistenceError("Session store unavailable") from exc
+            except (ValueError, KeyError):
+                return None
         try:
             return self._validate_session_db(token_hash, time.time())
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("Session validation failed due to database error")
             raise PersistenceError("Session store unavailable") from exc
 
@@ -342,9 +546,28 @@ class SessionStore:
             token_hash = self.hash_token(token)
         except UnicodeEncodeError:
             return False
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                raw = client.get(f"assay:sess:{token_hash}")
+                deleted = client.delete(f"assay:sess:{token_hash}") > 0
+                pipe = client.pipeline()
+                pipe.zrem("assay:sess_idx", token_hash)
+                if raw:
+                    try:
+                        obj = json.loads(raw)
+                        if obj.get("user_id"):
+                            pipe.srem(f"assay:sess_user:{obj['user_id']}", token_hash)
+                    except ValueError:
+                        pass
+                pipe.execute()
+                return deleted
+            except REDIS_ERRORS as exc:
+                log.exception("Session revocation failed due to Redis error")
+                raise PersistenceError("Could not revoke session") from exc
         try:
             return self._revoke_session_db(token_hash)
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("Session revocation failed due to database error")
             raise PersistenceError("Could not revoke session") from exc
 
@@ -365,14 +588,37 @@ class SessionStore:
     def revoke_user_sessions(self, user_id: str) -> int:
         if not user_id:
             return 0
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                user_key = f"assay:sess_user:{user_id}"
+                hashes = list(client.smembers(user_key))
+                if not hashes:
+                    return 0
+                pipe = client.pipeline()
+                for h in hashes:
+                    pipe.delete(f"assay:sess:{h}")
+                    pipe.zrem("assay:sess_idx", h)
+                pipe.delete(user_key)
+                results = pipe.execute()
+                # Count DEL results on session keys (every other command before final DEL)
+                return sum(1 for i in range(0, len(hashes) * 2, 2) if results[i])
+            except REDIS_ERRORS as exc:
+                log.exception("User session revocation failed due to Redis error")
+                raise PersistenceError("Could not revoke user sessions") from exc
         try:
             return self._revoke_user_sessions_db(user_id)
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("User session revocation failed due to database error")
             raise PersistenceError("Could not revoke user sessions") from exc
 
     @retry_on_locked()
     def reset(self) -> None:
+        if self._use_redis():
+            client = get_redis_client()
+            for key in list(client.scan_iter(match="assay:sess*")):
+                client.delete(key)
+            return
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -403,6 +649,9 @@ class LoginRateLimiter:
         self.max_buckets = max_buckets
         self._db_path = db_path
 
+    def _use_redis(self) -> bool:
+        return self._db_path is None and is_redis_enabled()
+
     @property
     def db_path(self) -> Path:
         if self._db_path is not None:
@@ -410,7 +659,12 @@ class LoginRateLimiter:
         from app.core.config import settings
         return settings.DB_PATH
 
-    def _get_conn(self, timeout: float = 10.0, *, read_only: bool = False) -> sqlite3.Connection:
+    def _get_conn(self, timeout: float = 10.0, *, read_only: bool = False):
+        if self._db_path is None and is_postgres():
+            from app.db.database import init_db
+            if not read_only:
+                init_db()
+            return get_pg_connection(timeout=timeout)
         if read_only:
             if not self.db_path.is_file():
                 raise sqlite3.OperationalError("Login rate-limit database is not initialized")
@@ -460,7 +714,16 @@ class LoginRateLimiter:
 
     @property
     def _failures(self) -> Dict[str, List[float]]:
-        """Read-only inspection property reflecting SQLite login_failures table."""
+        """Read-only inspection property reflecting active login_failures."""
+        if self._use_redis():
+            client = get_redis_client()
+            res: Dict[str, List[float]] = {}
+            now = time.time()
+            for ip in client.zrangebyscore("assay:login_ips_z", f"({now}", "+inf"):
+                entries = client.zrange(f"assay:login_fail:{ip}", 0, -1, withscores=True)
+                if entries:
+                    res[ip] = [float(score) for _, score in entries]
+            return res
         conn = self._get_conn()
         try:
             rows = conn.execute(
@@ -508,9 +771,27 @@ class LoginRateLimiter:
     def check(self, ip: str, now: Optional[float] = None) -> Tuple[bool, int]:
         t = time.time() if now is None else now
         cutoff = t - self.window_seconds
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                res = client.eval(
+                    _REDIS_LOGIN_CHECK_LUA,
+                    2,
+                    f"assay:login_fail:{ip}",
+                    "assay:login_locked_z",
+                    str(t),
+                    str(cutoff),
+                    str(self.window_seconds),
+                    str(self.max_attempts),
+                    str(self.max_buckets),
+                )
+                return bool(int(res[0])), int(res[1])
+            except REDIS_ERRORS as exc:
+                log.exception("Login rate-limit check failed due to Redis error")
+                raise PersistenceError("Login rate limiter unavailable") from exc
         try:
             return self._check_db(ip, t, cutoff)
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("Login rate-limit check failed due to database error")
             raise PersistenceError("Login rate limiter unavailable") from exc
 
@@ -519,6 +800,8 @@ class LoginRateLimiter:
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            if conn_dialect(conn) == "postgres":
+                conn.execute("SELECT pg_advisory_xact_lock(hashtext('assay:login_failures'))")
             conn.execute("DELETE FROM login_failures WHERE attempted_at <= ?", (cutoff,))
             rows = conn.execute(
                 "SELECT attempted_at FROM login_failures WHERE ip = ? AND attempted_at > ? "
@@ -577,9 +860,31 @@ class LoginRateLimiter:
         """
         t = time.time() if now is None else now
         cutoff = t - self.window_seconds
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                member = f"{t:.6f}:{secrets.token_hex(4)}"
+                res = client.eval(
+                    _REDIS_LOGIN_RECORD_LUA,
+                    3,
+                    f"assay:login_fail:{ip}",
+                    "assay:login_ips_z",
+                    "assay:login_locked_z",
+                    ip,
+                    str(t),
+                    str(cutoff),
+                    str(self.window_seconds),
+                    str(self.max_attempts),
+                    str(self.max_buckets),
+                    member,
+                )
+                return bool(int(res[0])), int(res[1])
+            except REDIS_ERRORS as exc:
+                log.exception("Login rate-limit record failed due to Redis error")
+                raise PersistenceError("Login rate limiter unavailable") from exc
         try:
             return self._record_failure_if_allowed_db(ip, t, cutoff)
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("Login rate-limit record failed due to database error")
             raise PersistenceError("Login rate limiter unavailable") from exc
 
@@ -601,14 +906,31 @@ class LoginRateLimiter:
             conn.close()
 
     def record_success(self, ip: str) -> None:
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                pipe = client.pipeline()
+                pipe.delete(f"assay:login_fail:{ip}")
+                pipe.zrem("assay:login_ips_z", ip)
+                pipe.zrem("assay:login_locked_z", ip)
+                pipe.execute()
+                return
+            except REDIS_ERRORS as exc:
+                log.exception("Login rate-limit clear failed due to Redis error")
+                raise PersistenceError("Login rate limiter unavailable") from exc
         try:
             self._record_success_db(ip)
-        except sqlite3.Error as exc:
+        except DB_ERRORS as exc:
             log.exception("Login rate-limit clear failed due to database error")
             raise PersistenceError("Login rate limiter unavailable") from exc
 
     @retry_on_locked()
     def reset(self) -> None:
+        if self._use_redis():
+            client = get_redis_client()
+            for key in list(client.scan_iter(match="assay:login_*")):
+                client.delete(key)
+            return
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
