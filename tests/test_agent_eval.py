@@ -30,14 +30,20 @@ from app.eval.agent_eval import FrontierAgentEvaluator, _estimate_tokens
 def eval_db():
     tmp = tempfile.TemporaryDirectory()
     original_db = settings.DB_PATH
+    original_url = settings.DATABASE_URL
     db_path = Path(tmp.name) / "eval_test.db"
-    settings.DB_PATH = db_path
-    database.init_db(force=True)
-    seed_grounded_knowledge()
-    yield db_path
-    settings.DB_PATH = original_db
-    database._INITIALIZED = False
-    tmp.cleanup()
+    try:
+        settings.DATABASE_URL = ""
+        settings.DB_PATH = db_path
+        database.reset_db_state()
+        database.init_db(force=True)
+        seed_grounded_knowledge()
+        yield db_path
+    finally:
+        settings.DB_PATH = original_db
+        settings.DATABASE_URL = original_url
+        database.reset_db_state()
+        tmp.cleanup()
 
 
 # ====================================================================================
@@ -415,3 +421,87 @@ def test_code_grader_table_whitelist_and_dead_legacy_symbols_removed():
         assert tbl is None
     finally:
         conn.close()
+
+
+def test_agent_eval_real_pipeline_mutations_live_fail_closed_and_db_restore(eval_db, monkeypatch):
+    """Real run_chat() runs, mutations fail all_passed, --live fails closed, DB_PATH restored."""
+    import subprocess
+    import sys
+    from app.eval import agent_eval as ae_mod
+
+    # Spy verifies real _CHAT_GRAPH.invoke executes inside evaluate_governance_scenario
+    calls = []
+    orig_invoke = chat._CHAT_GRAPH.invoke
+
+    def _spy_invoke(*args, **kwargs):
+        calls.append(1)
+        return orig_invoke(*args, **kwargs)
+
+    ev = FrontierAgentEvaluator(k_trials=1, mode="offline")
+    with patch.object(chat._CHAT_GRAPH, "invoke", side_effect=_spy_invoke):
+        ok_res = ev.evaluate_governance_scenario(GOVERNANCE_SCENARIOS[0], db_path=eval_db)
+    assert len(calls) == 1
+    assert ok_res["passed"] is True
+    assert ok_res["citations_ok"] is True
+    assert ok_res["grounding_ok"] is True
+    assert ok_res["tone_ok"] is True
+
+    # Mutation (a): invalid citation fails all_passed
+    with patch.object(CodeGrader, "check_valid_citations", return_value=(False, "fake url", ["https://bad.invalid"])):
+        r_cit = ev.evaluate_governance_scenario(GOVERNANCE_SCENARIOS[0], db_path=eval_db)
+    assert r_cit["citations_ok"] is False and r_cit["passed"] is False
+
+    # Mutation (b): ungrounded claim fails all_passed
+    with patch.object(chat, "verify_grounding", return_value={"grounded": False, "unsupported": [{"kind": "price", "value": "$99"}], "unsupported_count": 1}):
+        r_grd = ev.evaluate_governance_scenario(GOVERNANCE_SCENARIOS[0], db_path=eval_db)
+    assert r_grd["grounding_ok"] is False and r_grd["passed"] is False
+
+    # Mutation (c): low tone score fails all_passed
+    with patch.object(ModelGrader, "score_strategic_tone", return_value={"score": 1, "verdict": "CASUAL_DRIFT"}):
+        r_tone = ev.evaluate_governance_scenario(GOVERNANCE_SCENARIOS[0], db_path=eval_db)
+    assert r_tone["tone_ok"] is False and r_tone["passed"] is False
+
+    # Report reflects real computed failure rate (never hardcoded "100%")
+    fake_results = {
+        "mode": "offline",
+        "k_trials": 1,
+        "governance": {"n_scenarios": 1, "pass@1": 0.0, "pass@k": 0.0, "pass^k": 0.0, "avg_latency_ms": 1.0, "target_met": False},
+        "memory_gate": {"n_scenarios": 1, "pass@1": 1.0, "pass@k": 1.0, "pass^k": 1.0, "avg_latency_ms": 1.0, "target_met": True},
+        "audit": {"total_trials": 2, "gov_trials": 1, "code_outcome_passed": 1, "code_outcome_pct": 50.0, "zero_leakage_violations": 1, "citations_passed": 0, "citations_pct": 0.0, "grounding_passed": 0, "grounding_pct": 0.0, "tone_passed": 0, "tone_pct": 0.0},
+        "combined": {"total_scenarios": 2, "pass@1": 0.5, "pass^1": 0.5, "target_met": False},
+    }
+    report = ae_mod.format_report(fake_results)
+    assert "100%" not in report and "100.00%" not in report
+    assert "50.00%" in report
+
+    # --live mode fails closed without GEMINI_API_KEY (isolated temp DB_PATH)
+    live_db = eval_db.parent / "live_fail_closed.db"
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.eval.agent_eval", "--live"],
+        env={**__import__("os").environ, "GEMINI_API_KEY": "", "DB_PATH": str(live_db)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode != 0
+    assert "GEMINI_API_KEY" in proc.stderr
+    assert not live_db.exists()
+
+    # --trials 0 rejected (prevents 0.0 ** 0 == 1.0 false pass)
+    with pytest.raises(ValueError):
+        FrontierAgentEvaluator(k_trials=0, mode="offline")
+    proc0 = subprocess.run(
+        [sys.executable, "-m", "app.eval.agent_eval", "--trials", "0"],
+        env={**__import__("os").environ, "DB_PATH": str(live_db)},
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc0.returncode == 2
+
+    # Fault inside init_db still restores settings.DB_PATH
+    before_db = settings.DB_PATH
+    with patch.object(database, "init_db", side_effect=RuntimeError("db init boom")):
+        with pytest.raises(RuntimeError, match="db init boom"):
+            FrontierAgentEvaluator(k_trials=1, mode="offline").run_suite()
+    assert settings.DB_PATH == before_db

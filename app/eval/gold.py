@@ -80,3 +80,48 @@ GOLD: List[GoldQuery] = [
 
 LEXICAL = [g for g in GOLD if g.kind == "lexical"]
 PARAPHRASE = [g for g in GOLD if g.kind == "paraphrase"]
+
+# Out-of-distribution paraphrase split: tokens are strictly disjoint from _TAXONOMY_EXPANSIONS
+# keys so this measures true retrieval generalization rather than tuned synonym overlap.
+OOD_PARAPHRASE: List[GoldQuery] = [
+    GoldQuery(
+        "Which provider mentions managed notebook workflows?",
+        Relevance(org="Yotta", all_of=["managed notebooks"]),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Which vendor emphasizes repeatable cluster provisioning?",
+        Relevance(org="Nebius", all_of=["self-service"]),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Who invites prospective teams to recurring live walkthroughs?",
+        Relevance(org="VAST", all_of=["weekly live demo"]),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Which platform offers custom container endpoints with attached volumes?",
+        Relevance(org="RunPod", all_of=["network storage"]),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Who separates spot and reserved virtual machine rates?",
+        Relevance(org="Hyperstack", knowledge_class="pricing"),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Which option highlights supercomputers for model training?",
+        Relevance(org="Lambda", all_of=["supercomputers"]),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Who splits fees between serverless calls and provisioned throughput?",
+        Relevance(org="Together", knowledge_class="pricing"),
+        "ood_paraphrase",
+    ),
+    GoldQuery(
+        "Which compute service explicitly focuses on research organizations?",
+        Relevance(org="Foundry", all_of=["research organizations"]),
+        "ood_paraphrase",
+    ),
+]

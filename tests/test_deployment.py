@@ -214,6 +214,39 @@ def test_readyz_and_api_health_return_503_when_db_missing_or_broken(tmp_path, mo
         assert "secret_internal_db_path_leak" not in r_err.get_data(as_text=True)
 
 
+def test_observability_caddy_compose_and_alert_script_contracts():
+    """Verify active Caddy rule blocks /metrics, compose passes observability vars, and alert_check.py compiles."""
+    import py_compile
+
+    caddy_lines = [
+        ln.strip()
+        for ln in (ROOT_DIR / "Caddyfile").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    caddy_active = "\n".join(caddy_lines)
+    assert "path /metrics" in caddy_active
+    assert "respond @metrics 403" in caddy_active
+
+    prod = yaml.safe_load((ROOT_DIR / "docker-compose.prod.yml").read_text(encoding="utf-8"))
+    for svc_name in ("api", "worker"):
+        env_text = "\n".join(prod["services"][svc_name]["environment"])
+        for var in (
+            "LOG_LEVEL=",
+            "OTEL_ENABLED=",
+            "OTEL_EXPORTER_OTLP_ENDPOINT=",
+            "LANGFUSE_PUBLIC_KEY=",
+            "LANGFUSE_SECRET_KEY=",
+            "LANGSMITH_TRACING=",
+            "LANGSMITH_API_KEY=",
+            "METRICS_AUTH_TOKEN=",
+        ):
+            assert var in env_text, f"Missing {var} in docker-compose.prod.yml {svc_name}"
+
+    alert_script = ROOT_DIR / "scripts" / "alert_check.py"
+    assert alert_script.is_file()
+    py_compile.compile(str(alert_script), doraise=True)
+
+
 def test_production_vps_stack_alembic_backups_and_ci_matrix_contracts():
     assert (ROOT_DIR / "alembic.ini").is_file()
     assert (ROOT_DIR / "migrations" / "env.py").is_file()

@@ -13,7 +13,7 @@ import pytest
 from app.core.config import settings
 from app.db import database
 from app.eval import groundedness
-from app.eval.gold import GOLD, LEXICAL, PARAPHRASE
+from app.eval.gold import GOLD, LEXICAL, OOD_PARAPHRASE, PARAPHRASE
 from app.eval.retrieval import corpus_hygiene, evaluate
 
 
@@ -48,6 +48,47 @@ def test_gold_set_is_split_across_both_kinds():
     assert len(LEXICAL) >= 15, "too few lexical queries to trust the lexical number"
     assert len(PARAPHRASE) >= 10, "too few paraphrase queries to trust the gap"
     assert len(GOLD) == len(LEXICAL) + len(PARAPHRASE)
+    assert len(OOD_PARAPHRASE) >= 8, "OOD paraphrase split must contain at least 8 queries"
+
+
+def test_ood_paraphrase_is_disjoint_from_taxonomy_expansions():
+    import re
+    from app.db.database import _TAXONOMY_EXPANSIONS
+
+    expansion_keys = {k.lower() for k in _TAXONOMY_EXPANSIONS}
+    overlaps = []
+    for g in OOD_PARAPHRASE:
+        tokens = set(re.findall(r"[a-z0-9]+", g.query.lower()))
+        hit = tokens & expansion_keys
+        if hit:
+            overlaps.append((g.query, sorted(hit)))
+    assert overlaps == [], f"OOD_PARAPHRASE overlaps _TAXONOMY_EXPANSIONS keys: {overlaps}"
+
+    result = evaluate(expand_taxonomy=True)
+    assert "ood_paraphrase" in result
+    assert result["ood_paraphrase"]["n"] == len(OOD_PARAPHRASE)
+    assert result["overall"]["n"] == len(GOLD)
+    assert result["paraphrase"]["n"] == len(PARAPHRASE)
+
+
+def test_get_all_knowledge_units_has_no_silent_100_row_cap():
+    from app.db.database import save_knowledge_unit
+
+    before = len(database.get_all_knowledge_units())
+    for i in range(105):
+        save_knowledge_unit(
+            f"scale-{i}",
+            "positioning",
+            "High",
+            f"Synthetic capacity observation row {i}",
+            organization="ScaleTestOrg",
+            source_url=f"https://example.com/scale/{i}",
+            enriched_by="crawler",
+        )
+    all_rows = database.get_all_knowledge_units()
+    assert len(all_rows) >= before + 105, f"Expected >= {before + 105} rows, got {len(all_rows)}"
+    # Explicitly passing limit still caps results when requested.
+    assert len(database.get_all_knowledge_units(limit=10)) == 10
 
 
 # --- Retrieval floors ---------------------------------------------------------------
@@ -137,13 +178,21 @@ def test_whitespace_and_case_do_not_defeat_the_check():
 # --- Corpus hygiene -----------------------------------------------------------------
 
 def test_corpus_junk_ratio_does_not_worsen():
-    """13.2% of seeded rows are scraped error pages ('404', 'Page Not Found').
-
-    They carry real source_urls, so the grounding pipeline considers them valid. Floor set
-    just above the measured value so a worse crawl fails rather than passing quietly.
-    """
+    """Seeded corpus must contain zero scraped error pages ('404', 'Page Not Found', etc.)."""
     hygiene = corpus_hygiene()
     assert hygiene["total"] > 0
-    assert hygiene["junk_ratio"] <= 0.15, (
-        f"{hygiene['junk']}/{hygiene['total']} rows are scraped error pages"
+    assert hygiene["junk_ratio"] == 0.0, (
+        f"{hygiene['junk']}/{hygiene['total']} rows are scraped error pages: {hygiene['examples']}"
     )
+    # Negative control: injecting a single 404 row must make junk_ratio > 0.0.
+    database.save_knowledge_unit(
+        "junk-neg-ctrl-1",
+        "positioning",
+        "Low",
+        "404 Page Not Found",
+        organization="JunkOrg",
+        source_url="https://example.com/404",
+        enriched_by="crawler",
+    )
+    dirty = corpus_hygiene()
+    assert dirty["junk"] >= 1 and dirty["junk_ratio"] > 0.0

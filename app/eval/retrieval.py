@@ -22,15 +22,21 @@ import sys
 from typing import Any, Dict, List
 
 from app.db.database import search_knowledge_units, get_all_knowledge_units
-from app.eval.gold import GOLD, GoldQuery
+from app.eval.gold import GOLD, OOD_PARAPHRASE, GoldQuery
 
 K = 5   # matches _FACT_RECALL in app/graph/chat.py — evaluate what the agent actually sees
 
 
-def _score_one(gold: GoldQuery, k: int = K, expand_taxonomy: bool = False) -> Dict[str, Any]:
+def _score_one(
+    gold: GoldQuery,
+    k: int = K,
+    expand_taxonomy: bool = False,
+    corpus: List[Dict[str, Any]] | None = None,
+) -> Dict[str, Any]:
     """Run one gold query through the real retrieval path and score it."""
     retrieved = search_knowledge_units(query=gold.query, limit=k, sourced_only=True, expand_taxonomy=expand_taxonomy)
-    corpus = get_all_knowledge_units()
+    if corpus is None:
+        corpus = get_all_knowledge_units()
 
     relevant_total = sum(1 for f in corpus if gold.relevance.matches(f))
     hit_flags = [gold.relevance.matches(f) for f in retrieved]
@@ -61,7 +67,9 @@ def _mean(values: List[float]) -> float:
 
 
 def evaluate(k: int = K, expand_taxonomy: bool = False) -> Dict[str, Any]:
-    rows = [_score_one(g, k, expand_taxonomy=expand_taxonomy) for g in GOLD]
+    corpus = get_all_knowledge_units()
+    rows = [_score_one(g, k, expand_taxonomy=expand_taxonomy, corpus=corpus) for g in GOLD]
+    ood_rows = [_score_one(g, k, expand_taxonomy=expand_taxonomy, corpus=corpus) for g in OOD_PARAPHRASE]
 
     def summarise(subset: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {
@@ -78,8 +86,10 @@ def evaluate(k: int = K, expand_taxonomy: bool = False) -> Dict[str, Any]:
         "overall": summarise(rows),
         "lexical": summarise([r for r in rows if r["kind"] == "lexical"]),
         "paraphrase": summarise([r for r in rows if r["kind"] == "paraphrase"]),
-        "broken_fixtures": [r["query"] for r in rows if r["broken_fixture"]],
+        "ood_paraphrase": summarise(ood_rows),
+        "broken_fixtures": [r["query"] for r in (rows + ood_rows) if r["broken_fixture"]],
         "rows": rows,
+        "ood_rows": ood_rows,
     }
 
 
@@ -115,9 +125,9 @@ def _report(expand_taxonomy: bool = False) -> int:
     header = f"{'split':<12}{'n':>4}{'recall':>9}{'prec':>8}{'F2':>8}{'MRR':>8}{'0-hit':>7}"
     print(header)
     print("-" * 62)
-    for split in ("overall", "lexical", "paraphrase"):
+    for split in ("overall", "lexical", "paraphrase", "ood_paraphrase"):
         s = result[split]
-        print(f"{split:<12}{s['n']:>4}{s['recall@%d' % result['k']]:>9.3f}"
+        print(f"{split:<16}{s['n']:>4}{s['recall@%d' % result['k']]:>9.3f}"
               f"{s['precision@%d' % result['k']]:>8.3f}{s['f2@%d' % result['k']]:>8.3f}"
               f"{s['mrr']:>8.3f}{s['zero_hit']:>7}")
 

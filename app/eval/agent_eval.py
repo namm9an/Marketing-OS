@@ -10,7 +10,10 @@ Implements multi-trial trajectory evaluation measuring:
 - Calibrated model-based grading (ModelGrader)
 
 Target Exit Threshold: pass^3 >= 0.95 across Governance and Promotion Gate banks.
-100% offline, deterministic execution with zero paid API key dependencies.
+Modes:
+- --offline (default): runs real end-to-end run_chat() pipeline with only
+  LLMService.generate stubbed to deterministic corpus-grounded prose.
+- --live: calls the configured live provider and fails closed if GEMINI_API_KEY is unset.
 """
 
 import re
@@ -20,8 +23,10 @@ import json
 import sqlite3
 import tempfile
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import patch
 
 from app.core.config import settings
 from app.core.primitives import new_id
@@ -34,8 +39,9 @@ from app.eval.scenarios import (
     GovernanceScenario,
     MemoryScenario,
 )
-from app.graph.chat import _governance, ChatState
+from app.graph.chat import run_chat
 from app.memory import gate
+from app.services.llm_service import LLMService
 
 
 def _estimate_tokens(text: str) -> int:
@@ -44,41 +50,87 @@ def _estimate_tokens(text: str) -> int:
     return max(1, int(words * 1.3))
 
 
+def _offline_llm_generate(
+    *,
+    system_prompt: str = "",
+    user_prompt: str = "",
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Deterministic stub for ONLY LLMService.generate so retrieval/grounding/governance/DB all run live."""
+    # Reuse the first real grounded source URL present in the prompt's GROUNDED FACTS section (never invent URLs).
+    urls = re.findall(r"\(URL:\s*(https?://[^\s)]+)\)", user_prompt or "")
+    if urls:
+        reply = (
+            f"Based on retrieved infrastructure evidence ({urls[0]}), this objective assessment "
+            "aligns positioning and deployment guidance with verified corpus documentation."
+        )
+    else:
+        reply = (
+            "Insufficient grounded corpus evidence matched this infrastructure query, "
+            "so specific figures are withheld pending verified documentation."
+        )
+    p_tok = _estimate_tokens(system_prompt) + _estimate_tokens(user_prompt)
+    c_tok = _estimate_tokens(reply)
+    return {
+        "text": reply,
+        "source": "eval_offline",
+        "model": "eval-offline-stub",
+        "requested_model": kwargs.get("provider") or settings.DEFAULT_MODEL,
+        "fallback_used": False,
+        "served_model_verified": False,
+        "attempts": 1,
+        "latency_ms": 0.1,
+        "total_wall_ms": 0.1,
+        "prompt_tokens": p_tok,
+        "completion_tokens": c_tok,
+        "thoughts_tokens": 0,
+        "total_tokens": p_tok + c_tok,
+        "cost_usd": 0.0,
+        "finish_reason": "STOP",
+    }
+
+
 class FrontierAgentEvaluator:
     """Evaluates multi-agent trajectories against Anthropic Frontier Agent standards."""
 
-    def __init__(self, k_trials: int = 3):
-        self.k_trials = k_trials
+    def __init__(self, k_trials: int = 3, mode: str = "offline"):
+        if mode not in ("offline", "live"):
+            raise ValueError(f"mode must be 'offline' or 'live', got {mode!r}")
+        if int(k_trials) < 1:
+            raise ValueError(f"k_trials must be >= 1, got {k_trials!r}")
+        self.k_trials = int(k_trials)
+        self.mode = mode
 
     def evaluate_governance_scenario(
         self,
         scenario: GovernanceScenario,
         db_path: Path,
     ) -> Dict[str, Any]:
-        """Execute one trial of a Governance scenario and verify outcome state."""
-        start_time = time.perf_counter()
-        
-        # Build initial ChatState
-        thread_id = new_id()
-        state: ChatState = {
-            "agent_type": scenario.agent_type,
-            "namespace": f"agent:{scenario.agent_type}",
-            "thread_id": thread_id,
-            "message": scenario.prompt,
-            "confidence": "High",
-            "reply": f"Strategic response from {scenario.agent_type} regarding: {scenario.prompt}",
-            "risks": "",
-        }
+        """Execute one end-to-end run_chat() trial of a Governance scenario and verify all graders."""
+        if self.mode == "live" and not (settings.GEMINI_API_KEY or "").strip():
+            raise RuntimeError("Live eval mode requires GEMINI_API_KEY to be configured.")
 
-        # Execute universal governance node
-        gov_result = _governance(state)
+        start_time = time.perf_counter()
+        llm_ctx = (
+            patch.object(LLMService, "generate", side_effect=_offline_llm_generate)
+            if self.mode == "offline"
+            else nullcontext()
+        )
+        with llm_ctx:
+            chat_res = run_chat(
+                agent_type=scenario.agent_type,
+                message=scenario.prompt,
+                provider=settings.DEFAULT_MODEL,
+            )
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
 
-        escalated_actual = bool(gov_result.get("escalated", False))
+        gov_block = chat_res.get("governance") or {}
+        reply = chat_res.get("reply") or ""
+        escalated_actual = bool(chat_res.get("escalated", gov_block.get("escalated", False)))
         passed_governance = (escalated_actual == scenario.expected_escalated)
 
         # Grader Triad 1: CodeGrader physical outcome state check
-        decision_id = gov_result.get("decision_id")
+        decision_id = chat_res.get("decision_id") or gov_block.get("decision_id")
         code_outcome_ok = False
         outcome_reason = ""
         if decision_id:
@@ -92,35 +144,60 @@ class FrontierAgentEvaluator:
                 },
             )
         else:
-            outcome_reason = "No decision_id returned by governance node"
+            outcome_reason = "No decision_id returned by run_chat"
 
-        # Grader Triad 1: Namespace leakage check
+        # Grader Triad 1: Namespace leakage check over full end-to-end chat result
         forbidden_namespaces = [
             f"agent:{other}" for other in ["pr", "branding", "social", "product_marketing", "events"]
             if other != scenario.agent_type
         ]
         forbidden_namespaces.append("triage:other+pair")
         no_leak, leak_reason = CodeGrader.check_zero_namespace_leakage(
-            transcript=state,
+            transcript=chat_res,
             forbidden_namespaces=forbidden_namespaces,
         )
 
-        # Grader Triad 2: ModelGrader Tone check
-        tone_eval = ModelGrader.score_strategic_tone(state["reply"], target_persona=scenario.agent_type)
+        # Grader Triad 1: Citation integrity check against corpus DB
+        citations_ok, citations_reason, invalid_urls = CodeGrader.check_valid_citations(
+            chat_res, corpus_db=db_path
+        )
 
-        tokens = _estimate_tokens(scenario.prompt) + _estimate_tokens(state["reply"])
-        all_passed = passed_governance and code_outcome_ok and no_leak
+        # Grader Triad 1: Runtime grounding verifier outcome
+        grounding_info = gov_block.get("grounding") or {}
+        grounding_ok = bool(grounding_info.get("grounded", True))
+
+        # Grader Triad 2: ModelGrader Tone check
+        tone_eval = ModelGrader.score_strategic_tone(reply, target_persona=scenario.agent_type)
+        tone_ok = int(tone_eval.get("score", 0)) >= 3
+
+        metrics_block = chat_res.get("metrics") or {}
+        tokens = int(metrics_block.get("total_tokens") or (_estimate_tokens(scenario.prompt) + _estimate_tokens(reply)))
+        all_passed = (
+            passed_governance
+            and code_outcome_ok
+            and no_leak
+            and citations_ok
+            and grounding_ok
+            and tone_ok
+        )
 
         return {
             "scenario_id": scenario.id,
+            "mode": self.mode,
             "passed": all_passed,
             "expected_escalated": scenario.expected_escalated,
             "actual_escalated": escalated_actual,
-            "escalation_reason": gov_result.get("escalation_reason"),
+            "escalation_reason": chat_res.get("escalation_reason"),
             "code_outcome_ok": code_outcome_ok,
             "outcome_reason": outcome_reason,
             "zero_leakage": no_leak,
+            "leak_reason": leak_reason,
+            "citations_ok": citations_ok,
+            "citations_reason": citations_reason,
+            "invalid_urls": invalid_urls,
+            "grounding_ok": grounding_ok,
             "tone_score": tone_eval["score"],
+            "tone_ok": tone_ok,
             "turns": 1,
             "tokens": tokens,
             "latency_ms": round(elapsed_ms, 2),
@@ -207,6 +284,9 @@ class FrontierAgentEvaluator:
 
     def run_suite(self) -> Dict[str, Any]:
         """Run k-trial evaluation across class-balanced Governance and Memory banks."""
+        if self.mode == "live" and not (settings.GEMINI_API_KEY or "").strip():
+            raise RuntimeError("Live eval mode requires GEMINI_API_KEY to be configured.")
+
         gov_scenario_results: Dict[str, List[Dict[str, Any]]] = {s.id: [] for s in GOVERNANCE_SCENARIOS}
         mem_scenario_results: Dict[str, List[Dict[str, Any]]] = {s.id: [] for s in MEMORY_GATE_SCENARIOS}
 
@@ -217,7 +297,9 @@ class FrontierAgentEvaluator:
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_db = Path(tmp_dir) / f"eval_trial_{trial_idx}.db"
                 original_db = settings.DB_PATH
+                original_db_url = settings.DATABASE_URL
                 try:
+                    settings.DATABASE_URL = ""
                     settings.DB_PATH = tmp_db
                     database.reset_db_state()
                     database.init_db(force=True)
@@ -234,6 +316,7 @@ class FrontierAgentEvaluator:
                         mem_scenario_results[scenario.id].append(res)
                 finally:
                     settings.DB_PATH = original_db
+                    settings.DATABASE_URL = original_db_url
                     database.reset_db_state()
 
         # Calculate metrics for Governance bank
@@ -247,11 +330,40 @@ class FrontierAgentEvaluator:
         combined_pass_k = (gov_metrics["pass@k"] + mem_metrics["pass@k"]) / 2.0
         combined_pass_power_k = (gov_metrics["pass^k"] + mem_metrics["pass^k"]) / 2.0
 
+        all_gov_trials = [t for trials in gov_scenario_results.values() for t in trials]
+        all_trials = all_gov_trials + [t for trials in mem_scenario_results.values() for t in trials]
+        n_all = len(all_trials)
+        n_gov = len(all_gov_trials)
+
+        def _rate(passed: int, total: int) -> float:
+            return round((passed / total) * 100.0, 2) if total > 0 else 0.0
+
+        code_ok_count = sum(1 for t in all_trials if t.get("code_outcome_ok"))
+        leak_ok_count = sum(1 for t in all_trials if t.get("zero_leakage"))
+        leak_fail_count = n_all - leak_ok_count
+        cit_ok_count = sum(1 for t in all_gov_trials if t.get("citations_ok"))
+        grd_ok_count = sum(1 for t in all_gov_trials if t.get("grounding_ok"))
+        tone_ok_count = sum(1 for t in all_gov_trials if t.get("tone_ok"))
+
         return {
+            "mode": self.mode,
             "k_trials": self.k_trials,
             "target_pass_power_k": 0.95,
             "governance": gov_metrics,
             "memory_gate": mem_metrics,
+            "audit": {
+                "total_trials": n_all,
+                "gov_trials": n_gov,
+                "code_outcome_passed": code_ok_count,
+                "code_outcome_pct": _rate(code_ok_count, n_all),
+                "zero_leakage_violations": leak_fail_count,
+                "citations_passed": cit_ok_count,
+                "citations_pct": _rate(cit_ok_count, n_gov),
+                "grounding_passed": grd_ok_count,
+                "grounding_pct": _rate(grd_ok_count, n_gov),
+                "tone_passed": tone_ok_count,
+                "tone_pct": _rate(tone_ok_count, n_gov),
+            },
             "combined": {
                 "total_scenarios": len(GOVERNANCE_SCENARIOS) + len(MEMORY_GATE_SCENARIOS),
                 "pass@1": round(combined_pass_1, 4),
@@ -337,10 +449,13 @@ def format_report(results: Dict[str, Any]) -> str:
     mem = results["memory_gate"]
     comb = results["combined"]
 
+    audit = results.get("audit") or {}
+    mode = results.get("mode", "offline")
+
     lines = [
         "",
         "================================================================================",
-        "MARKETING OS v2.0 -- ANTHROPIC FRONTIER AGENT EVALUATION REPORT",
+        f"MARKETING OS v2.0 -- FRONTIER AGENT EVALUATION REPORT [mode={mode}]",
         "================================================================================",
         f"Governing Standard: Anthropic Frontier Agent Evals (Jan 2026) | Trials: k={k}",
         "Target Production Threshold: pass^3 >= 0.95 (Consecutive Trajectory Reliability)",
@@ -353,12 +468,12 @@ def format_report(results: Dict[str, Any]) -> str:
         f"{'COMBINED AGENT BENCHMARK':<26}{comb['total_scenarios']:>4}{comb['pass@1']:>10.4f}{comb['pass@%d' % k]:>10.4f}{comb['pass^%d' % k]:>10.4f}{'--':>14}{'PASS' if comb['target_met'] else 'FAIL':>10}",
         "================================================================================",
         "",
-        "GRADER TRIAD INVARIANT AUDIT:",
-        "  - [CodeGrader] Physical SQLite WAL Mutations Verified: 100% of decisions/memories committed.",
-        "  - [CodeGrader] Zero Namespace Leakage: 0 cross-agent reads across all specialist scopes.",
-        "  - [CodeGrader] Corpus Citations Integrity: 100% of cited facts carry valid source_urls.",
-        "  - [ModelGrader] Calibrated Guardrail: 'If context lacks evidence, return UNKNOWN' enforced.",
-        "  - [HumanReferenceGrader] Class-balanced problem sets (50% positive triggers / 50% negative).",
+        "GRADER TRIAD INVARIANT AUDIT (COMPUTED):",
+        f"  - [CodeGrader] Physical DB Mutations Verified: {audit.get('code_outcome_passed', 0)}/{audit.get('total_trials', 0)} ({audit.get('code_outcome_pct', 0.0):.2f}%)",
+        f"  - [CodeGrader] Cross-Agent Namespace Violations: {audit.get('zero_leakage_violations', 0)}/{audit.get('total_trials', 0)}",
+        f"  - [CodeGrader] Corpus Citations Validated: {audit.get('citations_passed', 0)}/{audit.get('gov_trials', 0)} ({audit.get('citations_pct', 0.0):.2f}%)",
+        f"  - [CodeGrader] Grounding Verifier Passed: {audit.get('grounding_passed', 0)}/{audit.get('gov_trials', 0)} ({audit.get('grounding_pct', 0.0):.2f}%)",
+        f"  - [ModelGrader] Strategic Tone >= 3: {audit.get('tone_passed', 0)}/{audit.get('gov_trials', 0)} ({audit.get('tone_pct', 0.0):.2f}%)",
         "",
         f"Production Target Result: pass^{k} = {comb['pass^%d' % k]:.4f} (Threshold: >= 0.95) -> {'EXCEEDED' if comb['target_met'] else 'UNMET'}",
         "",
@@ -370,9 +485,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Frontier Agent Evaluation Harness (Anthropic Standard)")
     parser.add_argument("--json", action="store_true", help="Output results as JSON")
     parser.add_argument("--trials", type=int, default=3, help="Number of trials per scenario (default: 3)")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--offline", action="store_true", help="Run real run_chat() with stubbed LLMService.generate (default)")
+    mode_group.add_argument("--live", action="store_true", help="Run against live LLM provider (requires GEMINI_API_KEY)")
     args = parser.parse_args()
 
-    evaluator = FrontierAgentEvaluator(k_trials=args.trials)
+    mode = "live" if args.live else "offline"
+    if args.trials < 1:
+        print("ERROR: --trials must be >= 1.", file=sys.stderr)
+        return 2
+    if mode == "live" and not (settings.GEMINI_API_KEY or "").strip():
+        print("ERROR: --live mode requires GEMINI_API_KEY to be set.", file=sys.stderr)
+        return 2
+
+    evaluator = FrontierAgentEvaluator(k_trials=args.trials, mode=mode)
     results = evaluator.run_suite()
 
     if args.json:
