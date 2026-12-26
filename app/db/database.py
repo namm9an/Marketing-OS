@@ -181,12 +181,42 @@ CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL REFERENCES tenants(id),
     username TEXT NOT NULL,
+    email TEXT,
     password_hash TEXT NOT NULL,
+    password_changed_at TEXT,
     role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'cmo_reviewer', 'admin')),
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_username ON users(tenant_id, lower(username));
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_by TEXT,
+    created_by_user_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at REAL NOT NULL,
+    used_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_pwd_reset_tenant ON password_reset_tokens(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_pwd_reset_user ON password_reset_tokens(user_id, used_at);
+CREATE INDEX IF NOT EXISTS idx_pwd_reset_expires ON password_reset_tokens(expires_at);
+
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    used_at REAL,
+    UNIQUE (user_id, code_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_recovery_codes_tenant ON user_recovery_codes(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON user_recovery_codes(user_id, used_at);
 
 CREATE TABLE IF NOT EXISTS decisions (
     id TEXT PRIMARY KEY,
@@ -328,6 +358,7 @@ CREATE TABLE IF NOT EXISTS login_failures (
     attempted_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_login_failures_ip ON login_failures(ip, attempted_at);
+CREATE INDEX IF NOT EXISTS idx_login_failures_attempted_at ON login_failures(attempted_at);
 
 CREATE TABLE IF NOT EXISTS knowledge_units (
     id TEXT PRIMARY KEY,
@@ -701,6 +732,10 @@ def init_db(force: bool = False):
                         conn.execute(f"ALTER TABLE decisions ADD COLUMN {col} {col_type}")
 
                 table_upgrades = {
+                    "users": {
+                        "email": "TEXT",
+                        "password_changed_at": "TEXT",
+                    },
                     "decision_reviews": {
                         "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
                         "reviewer_user_id": "TEXT",
@@ -762,6 +797,10 @@ def init_db(force: bool = False):
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_tenant_thread ON turns(tenant_id, thread_id)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_tenant_ns ON edges(tenant_id, namespace)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_edges_tenant_ns_dst ON edges(tenant_id, namespace, dst)")
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tenant_email "
+                    "ON users(tenant_id, lower(email)) WHERE email IS NOT NULL"
+                )
 
                 conn.execute(
                     "INSERT OR IGNORE INTO tenants (id, slug, name, industry, is_active) "

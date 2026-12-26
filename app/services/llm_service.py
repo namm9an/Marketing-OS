@@ -82,7 +82,9 @@ _HIGH_SPEC_TOKEN_RE = re.compile(
     r"(?:"
     r"AIza[A-Za-z0-9_%-]{10,}"
     r"|AQ\.[A-Za-z0-9._%-]{12,}"
-    r"|assay_k_[A-Za-z0-9_-]{12,}"
+    r"|(?<![A-Za-z0-9])assay_k_[A-Za-z0-9_-]{12,}"
+    r"|(?<![A-Za-z0-9])assay_rst_[A-Za-z0-9_-]{12,}"
+    r"|(?<![A-Za-z0-9])(?i:assay_rc_)(?:[A-Za-z0-9]{4}(?:[ \t-]+[A-Za-z0-9]{4}){3}|[A-Za-z0-9_-]{12,})"
     r"|ya29\.[A-Za-z0-9._-]{16,}"
     r"|lsv2_(?:pt|sk)_[A-Za-z0-9_-]{10,}"
     r"|(?:pk|sk)-lf-[A-Za-z0-9_-]{10,}"
@@ -107,13 +109,13 @@ _AUTH_HEADER_RE = re.compile(
 )
 _SESSION_COOKIE_RE = re.compile(r"(?i)(\bauth_session=)[^\s;\"']+")
 _QUOTED_DQ_SECRET_RE = re.compile(
-    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*")([^"\r\n]{8,})(")"""
+    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|recovery[_-]?code|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*")([^"\r\n]{8,})(")"""
 )
 _QUOTED_SQ_SECRET_RE = re.compile(
-    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*')([^'\r\n]{8,})(')"""
+    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|recovery[_-]?code|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*')([^'\r\n]{8,})(')"""
 )
 _UNQUOTED_SECRET_RE = re.compile(
-    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*)([^\s"'&,;}{]{8,})"""
+    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|recovery[_-]?code|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*)([^\s"'&,;}{]{8,})"""
 )
 
 

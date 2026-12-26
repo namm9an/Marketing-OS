@@ -168,7 +168,11 @@ redis.call('SET', sess_key, payload, 'EX', ttl)
 redis.call('ZADD', idx_key, created_at, token_hash)
 if has_user == '1' then
   redis.call('SADD', user_key, token_hash)
-  redis.call('EXPIRE', user_key, math.max(ttl, 86400))
+  local desired_ttl = math.max(ttl, 86400)
+  local cur_ttl = redis.call('TTL', user_key)
+  if cur_ttl < desired_ttl then
+    redis.call('EXPIRE', user_key, desired_ttl)
+  end
 end
 
 if max_sessions > 0 then
@@ -195,6 +199,41 @@ if max_sessions > 0 then
   end
 end
 return 1
+"""
+
+_REDIS_SESS_REVOKE_USER_LUA = """
+local user_key = KEYS[1]
+local idx_key = KEYS[2]
+local exclude_hash = ARGV[1]
+local expected_tenant = ARGV[2]
+local hashes = redis.call('SMEMBERS', user_key)
+local removed = 0
+local kept = 0
+for _, h in ipairs(hashes) do
+  local skip = (exclude_hash ~= '' and h == exclude_hash)
+  if not skip and expected_tenant ~= '' then
+    local raw = redis.call('GET', 'assay:sess:' .. h)
+    if raw then
+      local ok, obj = pcall(cjson.decode, raw)
+      if ok and obj and type(obj.tenant_id) == 'string' and obj.tenant_id ~= expected_tenant then
+        skip = true
+      end
+    end
+  end
+  if not skip then
+    removed = removed + redis.call('DEL', 'assay:sess:' .. h)
+    redis.call('ZREM', idx_key, h)
+    if exclude_hash ~= '' or expected_tenant ~= '' then
+      redis.call('SREM', user_key, h)
+    end
+  else
+    kept = 1
+  end
+end
+if kept == 0 then
+  redis.call('DEL', user_key)
+end
+return removed
 """
 
 _REDIS_LOGIN_RECORD_LUA = """
@@ -395,6 +434,7 @@ class SessionStore:
         tenant_id: str = "default",
         role: str = "viewer",
         csrf_token: Optional[str] = None,
+        created_at: Optional[float] = None,
     ) -> str:
         from app.core.auth import VALID_ROLES
 
@@ -404,7 +444,7 @@ class SessionStore:
         token = secrets.token_urlsafe(32)
         token_hash = self.hash_token(token)
         eff_csrf = csrf_token if csrf_token is not None else secrets.token_urlsafe(32)
-        created_at = time.time()
+        created_at = time.time() if created_at is None else float(created_at)
         expires_at = created_at + ttl
         if self._use_redis():
             payload = json.dumps({
@@ -572,11 +612,24 @@ class SessionStore:
             raise PersistenceError("Could not revoke session") from exc
 
     @retry_on_locked()
-    def _revoke_user_sessions_db(self, user_id: str) -> int:
+    def _revoke_user_sessions_db(
+        self,
+        user_id: str,
+        exclude_token_hash: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> int:
         conn = self._get_conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            clauses = ["user_id = ?"]
+            params: List[Any] = [user_id]
+            if tenant_id:
+                clauses.insert(0, "tenant_id = ?")
+                params.insert(0, tenant_id)
+            if exclude_token_hash:
+                clauses.append("token != ?")
+                params.append(exclude_token_hash)
+            cursor = conn.execute(f"DELETE FROM sessions WHERE {' AND '.join(clauses)}", tuple(params))
             conn.execute("COMMIT")
             return cursor.rowcount
         except Exception:
@@ -585,29 +638,33 @@ class SessionStore:
         finally:
             conn.close()
 
-    def revoke_user_sessions(self, user_id: str) -> int:
+    def revoke_user_sessions(
+        self,
+        user_id: str,
+        *,
+        exclude_token: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> int:
         if not user_id:
             return 0
+        exclude_hash = self.hash_token(exclude_token) if exclude_token else None
         if self._use_redis():
             try:
                 client = get_redis_client()
-                user_key = f"assay:sess_user:{user_id}"
-                hashes = list(client.smembers(user_key))
-                if not hashes:
-                    return 0
-                pipe = client.pipeline()
-                for h in hashes:
-                    pipe.delete(f"assay:sess:{h}")
-                    pipe.zrem("assay:sess_idx", h)
-                pipe.delete(user_key)
-                results = pipe.execute()
-                # Count DEL results on session keys (every other command before final DEL)
-                return sum(1 for i in range(0, len(hashes) * 2, 2) if results[i])
+                removed = client.eval(
+                    _REDIS_SESS_REVOKE_USER_LUA,
+                    2,
+                    f"assay:sess_user:{user_id}",
+                    "assay:sess_idx",
+                    exclude_hash or "",
+                    tenant_id or "",
+                )
+                return int(removed or 0)
             except REDIS_ERRORS as exc:
                 log.exception("User session revocation failed due to Redis error")
                 raise PersistenceError("Could not revoke user sessions") from exc
         try:
-            return self._revoke_user_sessions_db(user_id)
+            return self._revoke_user_sessions_db(user_id, exclude_token_hash=exclude_hash, tenant_id=tenant_id)
         except DB_ERRORS as exc:
             log.exception("User session revocation failed due to database error")
             raise PersistenceError("Could not revoke user sessions") from exc
@@ -922,6 +979,82 @@ class LoginRateLimiter:
             self._record_success_db(ip)
         except DB_ERRORS as exc:
             log.exception("Login rate-limit clear failed due to database error")
+            raise PersistenceError("Login rate limiter unavailable") from exc
+
+    @staticmethod
+    def _hashed_tuple_key(prefix: str, tenant_id: str, username: str) -> str:
+        tid = (tenant_id or "default").strip().lower() or "default"
+        uname = (username or "").strip().lower()
+        canonical = json.dumps([tid, uname], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        digest = hashlib.sha256(canonical).hexdigest()[:32]
+        return f"{prefix}:{digest}"
+
+    @classmethod
+    def account_key(cls, tenant_id: str, username: str) -> str:
+        """Collision-free hashed lockout key for login attempts (never stores raw username)."""
+        return cls._hashed_tuple_key("acct", tenant_id, username)
+
+    @classmethod
+    def recovery_account_key(cls, tenant_id: str, username: str) -> str:
+        """Collision-free hashed lockout key for account recovery attempts."""
+        return cls._hashed_tuple_key("rec_acct", tenant_id, username)
+
+    @staticmethod
+    def recovery_ip_key(kind: str, client_ip: str) -> str:
+        """Namespaced hashed IP lockout key for public recovery/reset endpoints."""
+        prefix = "rst" if kind == "rst" else "rec"
+        digest = hashlib.sha256((client_ip or "").encode("utf-8")).hexdigest()[:32]
+        return f"{prefix}:{digest}"
+
+    def is_account_locked(self, tenant_id: str, username: str, now: Optional[float] = None) -> Tuple[bool, int]:
+        allowed, retry_after = self.check(self.account_key(tenant_id, username), now=now)
+        return (not allowed), retry_after
+
+    def clear_account_lockout(
+        self,
+        tenant_id: str,
+        username: str,
+        *,
+        user_id: Optional[str] = None,
+    ) -> None:
+        self.record_success(self.account_key(tenant_id, username))
+        self.record_success(self.recovery_account_key(tenant_id, username))
+        if user_id:
+            self.record_success(self.recovery_account_key(f"{tenant_id}:pw", user_id))
+
+    def batch_locked_keys(self, keys: List[str], now: Optional[float] = None) -> set[str]:
+        """Return subset of keys currently at or above max_attempts in a single query/pipeline."""
+        unique = list(dict.fromkeys(k for k in keys if k))
+        if not unique:
+            return set()
+        t = time.time() if now is None else now
+        cutoff = t - self.window_seconds
+        if self._use_redis():
+            try:
+                client = get_redis_client()
+                pipe = client.pipeline()
+                for k in unique:
+                    pipe.zcount(f"assay:login_fail:{k}", f"({cutoff}", "+inf")
+                counts = pipe.execute()
+                return {k for k, cnt in zip(unique, counts) if int(cnt or 0) >= self.max_attempts}
+            except REDIS_ERRORS as exc:
+                log.exception("Batch login lockout check failed due to Redis error")
+                raise PersistenceError("Login rate limiter unavailable") from exc
+        try:
+            conn = self._get_conn(read_only=True)
+            try:
+                placeholders = ",".join("?" for _ in unique)
+                rows = conn.execute(
+                    f"SELECT ip FROM login_failures "
+                    f"WHERE ip IN ({placeholders}) AND attempted_at > ? "
+                    f"GROUP BY ip HAVING COUNT(*) >= ?",
+                    (*unique, cutoff, self.max_attempts),
+                ).fetchall()
+                return {str(r["ip"]) for r in rows}
+            finally:
+                conn.close()
+        except DB_ERRORS as exc:
+            log.exception("Batch login lockout check failed due to database error")
             raise PersistenceError("Login rate limiter unavailable") from exc
 
     @retry_on_locked()

@@ -162,6 +162,18 @@ class Settings(BaseSettings):
         default=300,
         description="Time window in seconds for failed login rate limiting",
     )
+    RECOVERY_BURST_LIMIT: int = Field(
+        default=10,
+        ge=1,
+        le=1000,
+        description="Maximum public password-reset/recovery attempts per IP per 60 seconds",
+    )
+    PASSWORD_RESET_TTL_SECONDS: int = Field(
+        default=1800,
+        ge=60,
+        le=86400,
+        description="Default TTL in seconds for admin-issued password reset tokens",
+    )
 
     # LangFuse & LangSmith Observability Settings
     LANGFUSE_PUBLIC_KEY: str = Field(default="", repr=False, description="LangFuse public key")
