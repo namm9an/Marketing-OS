@@ -26,12 +26,19 @@ from app.core.schemas import (
     JobStatusSchema,
     RunResponseSchema,
     TriageOutputSchema,
+    V1AccountPasswordChangeRequestSchema,
+    V1AccountRecoverRequestSchema,
     V1ChatRequestSchema,
     V1DecisionReviewRequestSchema,
     V1DigestRequestSchema,
     V1M2MKeyCreateRequestSchema,
+    V1PasswordResetConfirmRequestSchema,
+    V1PasswordResetTokenCreateRequestSchema,
+    V1RecoveryCodesGenerateRequestSchema,
     V1RunRequestSchema,
     V1TriageRequestSchema,
+    V1UserCreateRequestSchema,
+    V1UserUpdateRequestSchema,
 )
 from app.core.social_schemas import (
     ContentResumeRequestSchema,
@@ -63,6 +70,79 @@ class M2MKeyRevokeResponseSchema(BaseModel):
     success: bool = True
     revoked: bool
     key_id: str
+
+
+class PasswordChangeResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/account/password."""
+
+    success: bool = True
+    username: str
+    password_changed_at: Optional[str] = None
+    sessions_revoked: int
+    csrf_token: str
+
+
+class RecoveryCodesResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/account/recovery-codes (raw codes returned once)."""
+
+    success: bool = True
+    recovery_codes: List[str]
+    count: int
+
+
+class PasswordResetConfirmResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/auth/password-reset/confirm."""
+
+    success: bool = True
+
+
+class AccountRecoverResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/auth/recover."""
+
+    success: bool = True
+    remaining_recovery_codes: int
+
+
+class UserRecordEnvelopeSchema(BaseModel):
+    """Response contract for POST/PATCH /api/v1/users."""
+
+    success: bool = True
+    user: Dict[str, Any]
+
+
+class UserListResponseSchema(BaseModel):
+    """Response contract for GET /api/v1/users."""
+
+    success: bool = True
+    users: List[Dict[str, Any]]
+
+
+class ResetTokenCreateResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/users/<user_id>/reset-token (raw token returned once)."""
+
+    success: bool = True
+    reset_token: str
+    token_prefix: str
+    user_id: str
+    tenant_id: str
+    expires_at: float
+    created_at: Optional[str] = None
+
+
+class UserUnlockResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/users/<user_id>/unlock."""
+
+    success: bool = True
+    user_id: str
+    unlocked: bool
+
+
+class UserRevokeSessionsResponseSchema(BaseModel):
+    """Response contract for POST /api/v1/users/<user_id>/revoke-sessions."""
+
+    success: bool = True
+    user_id: str
+    sessions_revoked: int
 
 
 class PersonasResponseSchema(BaseModel):
@@ -110,6 +190,22 @@ _CORE_MODELS: Tuple[Type[BaseModel], ...] = (
     M2MKeyCreateResponseSchema,
     M2MKeyListResponseSchema,
     M2MKeyRevokeResponseSchema,
+    V1AccountPasswordChangeRequestSchema,
+    PasswordChangeResponseSchema,
+    V1RecoveryCodesGenerateRequestSchema,
+    RecoveryCodesResponseSchema,
+    V1PasswordResetConfirmRequestSchema,
+    PasswordResetConfirmResponseSchema,
+    V1AccountRecoverRequestSchema,
+    AccountRecoverResponseSchema,
+    V1UserCreateRequestSchema,
+    V1UserUpdateRequestSchema,
+    V1PasswordResetTokenCreateRequestSchema,
+    UserRecordEnvelopeSchema,
+    UserListResponseSchema,
+    ResetTokenCreateResponseSchema,
+    UserUnlockResponseSchema,
+    UserRevokeSessionsResponseSchema,
     ErrorEnvelopeSchema,
 )
 
@@ -233,6 +329,92 @@ _ROUTE_METADATA: Dict[Tuple[str, str], Dict[str, Any]] = {
         "tags": ["M2M Auth"],
         "response_model": M2MKeyRevokeResponseSchema,
     },
+    ("/api/v1/account/password", "POST"): {
+        "operationId": "changeOwnPassword",
+        "summary": "Change the authenticated human user's password",
+        "description": "Verifies current_password, enforces password policy, invalidates reset tokens, revokes prior sessions, and rotates the active session and CSRF token.",
+        "tags": ["Account Lifecycle"],
+        "request_model": V1AccountPasswordChangeRequestSchema,
+        "response_model": PasswordChangeResponseSchema,
+        "session_only": True,
+    },
+    ("/api/v1/account/recovery-codes", "POST"): {
+        "operationId": "generateRecoveryCodes",
+        "summary": "Regenerate single-use account recovery codes",
+        "description": "Requires human session and current_password re-authentication; atomically replaces prior codes and returns 8 raw codes once.",
+        "tags": ["Account Lifecycle"],
+        "request_model": V1RecoveryCodesGenerateRequestSchema,
+        "response_model": RecoveryCodesResponseSchema,
+        "session_only": True,
+    },
+    ("/api/v1/auth/password-reset/confirm", "POST"): {
+        "operationId": "confirmPasswordReset",
+        "summary": "Complete a password reset using a single-use reset token",
+        "description": "Public rate-limited endpoint that atomically consumes an expiring token, updates the password, revokes all sessions, and clears account lockout.",
+        "tags": ["Account Recovery"],
+        "request_model": V1PasswordResetConfirmRequestSchema,
+        "response_model": PasswordResetConfirmResponseSchema,
+        "public": True,
+    },
+    ("/api/v1/auth/recover", "POST"): {
+        "operationId": "recoverAccountWithCode",
+        "summary": "Reset password using a single-use recovery code",
+        "description": "Public dual-rate-limited endpoint that atomically consumes one recovery code, updates the password, revokes all sessions, and clears account lockouts.",
+        "tags": ["Account Recovery"],
+        "request_model": V1AccountRecoverRequestSchema,
+        "response_model": AccountRecoverResponseSchema,
+        "public": True,
+    },
+    ("/api/v1/users", "GET"): {
+        "operationId": "listTenantUsers",
+        "summary": "List users in the current tenant",
+        "description": "Admin-only endpoint returning safe user metadata and current login lockout state without exposing secrets.",
+        "tags": ["User Management"],
+        "response_model": UserListResponseSchema,
+    },
+    ("/api/v1/users", "POST"): {
+        "operationId": "createTenantUser",
+        "summary": "Create a new user in the current tenant",
+        "description": "Admin-only endpoint enforcing password policy, tenant-scoped uniqueness, and M2M non-escalation.",
+        "tags": ["User Management"],
+        "request_model": V1UserCreateRequestSchema,
+        "response_model": UserRecordEnvelopeSchema,
+        "created": True,
+        "conflict": True,
+    },
+    ("/api/v1/users/<user_id>", "PATCH"): {
+        "operationId": "updateTenantUser",
+        "summary": "Update a tenant user's role, email, or active status",
+        "description": "Admin-only endpoint enforcing self-lockout prevention, last-active-admin protection, M2M non-escalation, and deactivation session revocation.",
+        "tags": ["User Management"],
+        "request_model": V1UserUpdateRequestSchema,
+        "response_model": UserRecordEnvelopeSchema,
+        "conflict": True,
+    },
+    ("/api/v1/users/<user_id>/reset-token", "POST"): {
+        "operationId": "issuePasswordResetToken",
+        "summary": "Issue a single-use expiring password reset token for a user",
+        "description": "Admin-only endpoint that supersedes prior unused tokens, stores only a SHA-256 hash, and returns the raw token once.",
+        "tags": ["User Management"],
+        "request_model": V1PasswordResetTokenCreateRequestSchema,
+        "request_body_optional": True,
+        "response_model": ResetTokenCreateResponseSchema,
+        "conflict": True,
+    },
+    ("/api/v1/users/<user_id>/unlock", "POST"): {
+        "operationId": "unlockTenantUser",
+        "summary": "Clear login and recovery lockouts for a tenant user",
+        "description": "Admin-only endpoint clearing both login and recovery account lockout buckets.",
+        "tags": ["User Management"],
+        "response_model": UserUnlockResponseSchema,
+    },
+    ("/api/v1/users/<user_id>/revoke-sessions", "POST"): {
+        "operationId": "revokeTenantUserSessions",
+        "summary": "Force-revoke all active sessions for a tenant user",
+        "description": "Admin-only endpoint invalidating all active server-side sessions for the target user.",
+        "tags": ["User Management"],
+        "response_model": UserRevokeSessionsResponseSchema,
+    },
 }
 
 
@@ -345,7 +527,11 @@ def build_openapi_spec(flask_app: Flask, *, server_url: Optional[str] = None) ->
             "summary": meta.get("summary") or f"{method} {oa_path}",
             "description": meta.get("description") or f"API v1 operation for {method} {oa_path}.",
             "tags": list(meta.get("tags") or ["API v1"]),
-            "security": [{"BearerAuth": []}, {"ApiKeyAuth": []}, {"SessionCookie": []}],
+            "security": (
+                []
+                if meta.get("public")
+                else ([{"SessionCookie": []}] if meta.get("session_only") else [{"BearerAuth": []}, {"ApiKeyAuth": []}, {"SessionCookie": []}])
+            ),
         }
 
         params = list(path_params)
@@ -366,7 +552,7 @@ def build_openapi_spec(flask_app: Flask, *, server_url: Optional[str] = None) ->
         if req_model is not None:
             req_name = _register_model_schema(req_model, schemas)
             op["requestBody"] = {
-                "required": True,
+                "required": not bool(meta.get("request_body_optional")),
                 "content": {
                     "application/json": {
                         "schema": {"$ref": f"#/components/schemas/{req_name}"},
@@ -391,7 +577,8 @@ def build_openapi_spec(flask_app: Flask, *, server_url: Optional[str] = None) ->
                 resp_schema: Dict[str, Any] = {"$ref": f"#/components/schemas/{resp_name}"}
             else:
                 resp_schema = {"type": "object"}
-            responses["200"] = {
+            success_code = "201" if meta.get("created") else "200"
+            responses[success_code] = {
                 "description": "Successful JSON response",
                 "content": {"application/json": {"schema": resp_schema}},
             }
@@ -410,12 +597,12 @@ def build_openapi_spec(flask_app: Flask, *, server_url: Optional[str] = None) ->
                 "description": "Requested resource not found in tenant scope",
                 "content": {"application/json": {"schema": error_ref}},
             }
-        if meta.get("idempotent") or "resume" in rule_path:
+        if meta.get("idempotent") or meta.get("conflict") or "resume" in rule_path:
             responses["409"] = {
                 "description": "Idempotency conflict or resource state conflict",
                 "content": {"application/json": {"schema": error_ref}},
             }
-        if method == "POST":
+        if method in ("POST", "PATCH"):
             responses["413"] = {
                 "description": "Payload exceeds maximum allowed size",
                 "content": {"application/json": {"schema": error_ref}},
@@ -502,7 +689,7 @@ def render_openapi_docs_html(spec: Dict[str, Any]) -> str:
         "a{color:#ff5a37}code{background:#18181b;padding:0.15rem 0.35rem;border-radius:4px;font-size:0.9em}"
         ".op{border:1px solid #27272a;border-radius:6px;margin:0.6rem 0;padding:0.6rem 0.9rem;background:#111114}"
         ".badge{display:inline-block;min-width:4.2rem;text-align:center;font-weight:600;border-radius:4px;padding:0.1rem 0.4rem;margin-right:0.5rem;font-size:0.8em}"
-        ".get{background:#14532d;color:#dcfce7}.post{background:#1e3a8a;color:#dbeafe}.delete{background:#7f1d1d;color:#fee2e2}"
+        ".get{background:#14532d;color:#dcfce7}.post{background:#1e3a8a;color:#dbeafe}.patch{background:#713f12;color:#fef9c3}.delete{background:#7f1d1d;color:#fee2e2}"
         ".meta{margin-top:0.5rem;padding-top:0.5rem;border-top:1px solid #27272a;color:#d4d4d8}"
         "</style></head><body>"
         f"<h1>{title} <small>v{version}</small></h1>"

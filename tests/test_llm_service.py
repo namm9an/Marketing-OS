@@ -362,3 +362,25 @@ def test_chat_triage_and_digest_do_not_mask_unexpected_errors_in_mock_mode(monke
     with patch("app.graph.digest.run_agent", side_effect=RuntimeError("digest boom")):
         with pytest.raises(RuntimeError, match="digest boom"):
             run_digest()
+
+
+def test_redact_recovery_tokens():
+    # Build synthetic fixtures at runtime so secret scanners do not false-positive on test code.
+    rst_tok = "".join(["assay_rst_", "AbCdEf123456", "7890_XYZ01234567890123456789012"])
+    rc_upper = "".join(["assay_rc_", "A1B2-C3D4-", "E5F6-G7H8"])
+    rc_spaced = "".join(["assay_rc_", "A1B2 C3D4 ", "E5F6 G7H8"])
+    rc_lower = rc_upper.lower()
+    raw = (
+        f"reset?token={rst_tok} body={{'code':'{rc_upper}'}} retry={rc_lower} "
+        f"spaced='{rc_spaced}' recovery_code=ABCD-EFGH-JKLM-NPQR "
+        "benign=assay_reset_mode other=essay_rst_123456789012"
+    )
+    cleaned = redact_credentials(raw)
+    assert "REDACTED" in cleaned
+    assert rst_tok not in cleaned
+    assert rc_upper not in cleaned
+    assert rc_spaced not in cleaned
+    assert rc_lower not in cleaned
+    assert "ABCD-EFGH-JKLM-NPQR" not in cleaned
+    assert "assay_reset_mode" in cleaned
+    assert "essay_rst_123456789012" in cleaned

@@ -7,7 +7,7 @@ triage bridge synthesis, and executive digests.
 """
 
 from typing import Any, Dict, List, Optional, Literal, Union
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator
 
 
 class SchemaBase(BaseModel):
@@ -466,3 +466,48 @@ class V1M2MKeyCreateRequestSchema(StrictRequestSchema):
     daily_limit: Optional[StrictInt] = Field(default=None, ge=1, le=100000)
     burst_limit: Optional[StrictInt] = Field(default=None, ge=1, le=10000)
     expires_in_seconds: Optional[Union[StrictInt, StrictFloat]] = Field(default=None, gt=0, le=315360000)
+
+
+class StrictPasswordRequestSchema(SchemaBase):
+    """Strict v1 request base that rejects unknown fields and preserves exact password bytes."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
+
+class V1AccountPasswordChangeRequestSchema(StrictPasswordRequestSchema):
+    current_password: StrictStr = Field(..., min_length=1, max_length=1024)
+    new_password: StrictStr = Field(..., min_length=1, max_length=1024)
+
+
+class V1RecoveryCodesGenerateRequestSchema(StrictPasswordRequestSchema):
+    current_password: StrictStr = Field(..., min_length=1, max_length=1024)
+
+
+class V1PasswordResetConfirmRequestSchema(StrictPasswordRequestSchema):
+    token: StrictStr = Field(..., min_length=1, max_length=256)
+    new_password: StrictStr = Field(..., min_length=1, max_length=1024)
+
+
+class V1AccountRecoverRequestSchema(StrictPasswordRequestSchema):
+    username: StrictStr = Field(..., min_length=1, max_length=256)
+    recovery_code: StrictStr = Field(..., min_length=1, max_length=64)
+    new_password: StrictStr = Field(..., min_length=1, max_length=1024)
+    tenant: Optional[StrictStr] = Field(default=None, min_length=1, max_length=64)
+
+
+class V1UserCreateRequestSchema(StrictPasswordRequestSchema):
+    username: StrictStr = Field(..., min_length=1, max_length=128)
+    password: StrictStr = Field(..., min_length=1, max_length=1024)
+    role: Literal["viewer", "operator", "cmo_reviewer", "admin"] = "operator"
+    email: Optional[StrictStr] = Field(default=None, max_length=254)
+    is_active: StrictBool = True
+
+
+class V1UserUpdateRequestSchema(StrictRequestSchema):
+    role: Optional[Literal["viewer", "operator", "cmo_reviewer", "admin"]] = None
+    email: Optional[StrictStr] = Field(default=None, max_length=254)
+    is_active: Optional[StrictBool] = None
+
+
+class V1PasswordResetTokenCreateRequestSchema(StrictRequestSchema):
+    ttl_seconds: Optional[StrictInt] = Field(default=None, ge=60, le=86400)

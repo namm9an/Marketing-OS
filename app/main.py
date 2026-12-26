@@ -36,6 +36,9 @@ from app.core.schemas import (
     LoginRequestSchema, DigestRequestSchema, DecisionReviewRequestSchema, ExportRequestSchema,
     V1RunRequestSchema, V1ChatRequestSchema, V1TriageRequestSchema,
     V1DigestRequestSchema, V1DecisionReviewRequestSchema, V1M2MKeyCreateRequestSchema,
+    V1AccountPasswordChangeRequestSchema, V1RecoveryCodesGenerateRequestSchema,
+    V1PasswordResetConfirmRequestSchema, V1AccountRecoverRequestSchema,
+    V1UserCreateRequestSchema, V1UserUpdateRequestSchema, V1PasswordResetTokenCreateRequestSchema,
     RunResponseSchema, ChatOutputSchema, TriageOutputSchema, DigestResponseSchema,
 )
 from app.core.exceptions import (
@@ -54,13 +57,25 @@ from app.core.auth import (
     DEFAULT_TENANT_ID,
     ROLE_PERMISSIONS,
     VALID_ROLES,
+    DuplicateUserError,
+    InvalidCredentialsError,
+    InvalidResetTokenError,
+    _UNSET,
     authenticate_user,
+    change_password,
+    consume_password_reset_token,
+    create_password_reset_token,
+    create_user,
+    generate_recovery_codes,
     get_tenant,
     get_user_by_id,
     has_any_users,
     has_permission,
+    list_users,
+    recover_account_with_code,
     reset_tenant_context,
     set_tenant_context,
+    update_user,
 )
 from app.core.m2m_auth import (
     create_m2m_api_key,
@@ -173,7 +188,14 @@ if settings.TRUST_FORWARDED_FOR:
 # Cryptographically random, expiring, revocable session token in browser cookie
 SESSION_COOKIE = "auth_session"
 CSRF_COOKIE = "csrf_token"
-_OPEN_API_PATHS = {"/api/health", "/api/login", "/api/logout", "/api/me"}
+_OPEN_API_PATHS = {
+    "/api/health",
+    "/api/login",
+    "/api/logout",
+    "/api/me",
+    "/api/v1/auth/password-reset/confirm",
+    "/api/v1/auth/recover",
+}
 _INTEROP_GUARDED_PATHS = frozenset({"/mcp", "/a2a"})
 _PUBLIC_WELL_KNOWN_PATHS = frozenset({"/.well-known/agent.json", "/.well-known/agent-card.json"})
 _HEAVY_READ_PATHS = {
@@ -182,6 +204,7 @@ _HEAVY_READ_PATHS = {
     "/api/memory",
     "/api/chat/threads",
     "/api/v1/content/personas",
+    "/api/v1/users",
 }
 _ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -241,7 +264,7 @@ def _error_response(
     return resp, int(status)
 
 
-def _request_data(schema):
+def _request_model(schema):
     raw_body = request.get_data()
     if raw_body and not request.is_json:
         raise UnsupportedMediaTypeError("Content-Type must be application/json")
@@ -258,7 +281,7 @@ def _request_data(schema):
     except (UnicodeError, RecursionError):
         raise RequestValidationError("Invalid JSON encoding or nesting") from None
     try:
-        return schema.model_validate(data).model_dump()
+        return schema.model_validate(data)
     except ValidationError as exc:
         # Never echo submitted passwords, provider keys, or raw payload values.
         safe_details = [
@@ -266,6 +289,10 @@ def _request_data(schema):
             for err in exc.errors()[:10]
         ]
         raise RequestValidationError("Request fields do not satisfy the API contract", details=safe_details) from None
+
+
+def _request_data(schema):
+    return _request_model(schema).model_dump()
 
 
 def _safe_digest_compare(a: Optional[str], b: Optional[str]) -> bool:
@@ -317,6 +344,16 @@ def _is_authed() -> bool:
         live_user = get_user_by_id(user_id, tenant_id)
         if live_user is None or not live_user["is_active"]:
             return False
+        pw_changed_at = live_user.get("password_changed_at")
+        if pw_changed_at:
+            from datetime import datetime, timezone
+            try:
+                changed_ts = datetime.fromisoformat(str(pw_changed_at).replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
+                sess_created_at = float(session_data.get("created_at") or 0.0)
+                if sess_created_at < changed_ts:
+                    return False
+            except (TypeError, ValueError):
+                return False
         username = live_user["username"]
         role = live_user["role"]
 
@@ -556,7 +593,10 @@ def _before_request():
         not m2m_header_present or path in _OPEN_API_PATHS
     ):
         origin = request.headers.get("Origin")
-        allowed = set(settings.get_allowed_origins()) | {request.host_url.rstrip("/")}
+        allowed = set(settings.get_allowed_origins())
+        env_norm = (settings.ENVIRONMENT or "development").strip().lower()
+        if env_norm in ("development", "dev", "test", "testing"):
+            allowed.add(request.host_url.rstrip("/"))
         if (origin is not None and origin not in allowed) or (
             origin is None and request.headers.get("Sec-Fetch-Site") == "cross-site"
         ):
@@ -678,6 +718,10 @@ def _before_request():
             if not _actor_has_permission("manage_users"):
                 audit_log("auth_forbidden", level=logging.WARNING, reason="manage_m2m_keys_denied", role=role, path=path)
                 return _error_response("forbidden_role", "Only admin role with manage_users permission may manage M2M keys.", 403)
+        if path.startswith("/api/v1/users"):
+            if not _actor_has_permission("manage_users"):
+                audit_log("auth_forbidden", level=logging.WARNING, reason="manage_users_denied", role=role, path=path)
+                return _error_response("forbidden_role", "Only admin role with manage_users permission may manage users.", 403)
 
 
 @app.teardown_request
@@ -783,6 +827,15 @@ def api_me():
     return jsonify({"authenticated": False})
 
 
+def _resolve_lockout_tenant_id(tenant_slug: Optional[str]) -> str:
+    if not tenant_slug:
+        return DEFAULT_TENANT_ID
+    tenant = get_tenant(tenant_slug)
+    if tenant is not None:
+        return str(tenant["id"])
+    return tenant_slug.strip().lower() or DEFAULT_TENANT_ID
+
+
 @app.route("/api/login", methods=["POST"])
 def api_login():
     client_ip, _ = _get_client_context()
@@ -806,7 +859,17 @@ def api_login():
     user = (data.get("username") or "").strip()
     pwd = data.get("password") or ""
     tenant_slug = (data.get("tenant") or "").strip() or None
+    acct_key = login_rate_limiter.account_key(_resolve_lockout_tenant_id(tenant_slug), user)
+    acct_allowed, acct_retry = login_rate_limiter.check(acct_key)
+    if not acct_allowed:
+        metrics_registry.record_quota_exhausted("login_lockout")
+        audit_log("auth_login_lockout", level=logging.WARNING, retry_after=acct_retry, scope="account")
+        resp, code = RateLimiter.make_429_response(
+            acct_retry, message="Too many failed login attempts. Please try again later."
+        )
+        return resp, code
 
+    auth_start_ts = time.time()
     auth_user = authenticate_user(
         user,
         pwd,
@@ -815,6 +878,7 @@ def api_login():
     )
     if auth_user is not None:
         login_rate_limiter.record_success(client_ip)
+        login_rate_limiter.record_success(acct_key)
         prior_cookie = request.cookies.get(SESSION_COOKIE)
         if prior_cookie:
             session_store.revoke_session(prior_cookie)
@@ -825,6 +889,7 @@ def api_login():
             tenant_id=auth_user["tenant_id"],
             role=auth_user["role"],
             csrf_token=csrf_token,
+            created_at=auth_start_ts,
         )
         resp = jsonify({
             "success": True,
@@ -857,8 +922,10 @@ def api_login():
         )
         return resp
 
-    admitted, retry_after = login_rate_limiter.record_failure_if_allowed(client_ip)
-    if not admitted:
+    admitted_ip, retry_ip = login_rate_limiter.record_failure_if_allowed(client_ip)
+    admitted_acct, retry_acct = login_rate_limiter.record_failure_if_allowed(acct_key)
+    if not admitted_ip or not admitted_acct:
+        retry_after = max(retry_ip, retry_acct, 1)
         metrics_registry.record_quota_exhausted("login_lockout")
         audit_log("auth_login_lockout", level=logging.WARNING, retry_after=retry_after)
         resp, code = RateLimiter.make_429_response(
@@ -1978,6 +2045,392 @@ def api_v1_m2m_keys_revoke(key_id):
         raise NotFoundError("unknown M2M API key")
     audit_log("m2m_key_revoked", key_id=key_id)
     return jsonify({"success": True, "revoked": True, "key_id": key_id}), 200
+
+
+def _require_human_db_user():
+    if getattr(g, "m2m_principal", None) is not None or getattr(g, "auth_method", None) != "session":
+        audit_log("auth_forbidden", level=logging.WARNING, reason="human_session_required", path=request.path)
+        return None, _error_response("forbidden_role", "This endpoint requires an authenticated human user session.", 403)
+    uid = getattr(g, "current_user_id", None)
+    if not uid or (isinstance(uid, str) and uid.startswith("bootstrap:")):
+        audit_log("auth_forbidden", level=logging.WARNING, reason="db_user_required", path=request.path)
+        return None, _error_response("forbidden_role", "Account lifecycle actions require a persistent database user.", 403)
+    return uid, None
+
+
+def _enforce_m2m_user_role_ceiling(target_role: str):
+    caller_m2m = getattr(g, "m2m_principal", None)
+    if caller_m2m is None:
+        return None
+    target_perms = ROLE_PERMISSIONS.get(target_role, frozenset())
+    if not target_perms.issubset(caller_m2m.effective_permissions):
+        audit_log("auth_forbidden", level=logging.WARNING, reason="m2m_user_escalation_denied", path=request.path)
+        return _error_response(
+            "forbidden_role",
+            "M2M clients cannot manage or provision users with permissions exceeding their own.",
+            403,
+        )
+    return None
+
+
+def _check_current_password_rate_limit(tid: str, uid: str):
+    burst = rate_limiter.check_endpoint_burst(
+        "account_pw",
+        f"{tid}:{uid}",
+        settings.RECOVERY_BURST_LIMIT,
+        60,
+    )
+    if not burst.allowed:
+        metrics_registry.record_quota_exhausted("account_pw_burst")
+        audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="account_pw_burst", path=request.path)
+        return None, RateLimiter.make_429_response(
+            burst.retry_after, message="Too many password verification requests. Please try again later."
+        )
+    pw_key = login_rate_limiter.recovery_account_key(f"{tid}:pw", uid)
+    allowed, retry_after = login_rate_limiter.check(pw_key)
+    if not allowed:
+        metrics_registry.record_quota_exhausted("account_pw_lockout")
+        audit_log("auth_recovery_lockout", level=logging.WARNING, retry_after=retry_after, path=request.path)
+        return None, RateLimiter.make_429_response(
+            retry_after, message="Too many failed password attempts. Please try again later."
+        )
+    return pw_key, None
+
+
+@app.route("/api/v1/account/password", methods=["POST"])
+def api_v1_account_password():
+    uid, err = _require_human_db_user()
+    if err is not None:
+        return err
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    pw_key, rl_err = _check_current_password_rate_limit(tid, uid)
+    if rl_err is not None:
+        return rl_err
+    data = _request_data(V1AccountPasswordChangeRequestSchema)
+    try:
+        res = change_password(uid, tid, data["current_password"], data["new_password"])
+    except InvalidCredentialsError:
+        admitted, rec_retry = login_rate_limiter.record_failure_if_allowed(pw_key)
+        if not admitted:
+            metrics_registry.record_quota_exhausted("account_pw_lockout")
+            return RateLimiter.make_429_response(
+                rec_retry, message="Too many failed password attempts. Please try again later."
+            )
+        return _error_response("invalid_credentials", "Current password is invalid.", 401)
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from None
+    login_rate_limiter.record_success(pw_key)
+
+    new_csrf = secrets.token_urlsafe(32)
+    new_token = session_store.create_session(
+        res["username"],
+        user_id=res["user_id"],
+        tenant_id=res["tenant_id"],
+        role=res["role"],
+        csrf_token=new_csrf,
+    )
+    resp = jsonify({
+        "success": True,
+        "username": res["username"],
+        "password_changed_at": res["password_changed_at"],
+        "sessions_revoked": res["sessions_revoked"],
+        "csrf_token": new_csrf,
+    })
+    resp.set_cookie(
+        SESSION_COOKIE,
+        new_token,
+        max_age=86400,
+        httponly=True,
+        samesite="Lax",
+        secure=settings.SESSION_COOKIE_SECURE,
+    )
+    resp.set_cookie(
+        CSRF_COOKIE,
+        new_csrf,
+        max_age=86400,
+        httponly=False,
+        samesite="Lax",
+        secure=settings.SESSION_COOKIE_SECURE,
+    )
+    audit_log("auth_password_changed", tenant_id=tid, user_id=uid)
+    return resp, 200
+
+
+@app.route("/api/v1/account/recovery-codes", methods=["POST"])
+def api_v1_account_recovery_codes():
+    uid, err = _require_human_db_user()
+    if err is not None:
+        return err
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    pw_key, rl_err = _check_current_password_rate_limit(tid, uid)
+    if rl_err is not None:
+        return rl_err
+    data = _request_data(V1RecoveryCodesGenerateRequestSchema)
+    try:
+        codes = generate_recovery_codes(uid, tid, data["current_password"])
+    except InvalidCredentialsError:
+        admitted, rec_retry = login_rate_limiter.record_failure_if_allowed(pw_key)
+        if not admitted:
+            metrics_registry.record_quota_exhausted("account_pw_lockout")
+            return RateLimiter.make_429_response(
+                rec_retry, message="Too many failed password attempts. Please try again later."
+            )
+        return _error_response("invalid_credentials", "Current password is invalid.", 401)
+    login_rate_limiter.record_success(pw_key)
+    audit_log("auth_recovery_codes_generated", tenant_id=tid, user_id=uid, count=len(codes))
+    return jsonify({"success": True, "recovery_codes": codes, "count": len(codes)}), 200
+
+
+@app.route("/api/v1/auth/password-reset/confirm", methods=["POST"])
+def api_v1_auth_password_reset_confirm():
+    client_ip, _ = _get_client_context()
+    burst = rate_limiter.check_endpoint_burst("auth_recovery", client_ip, settings.RECOVERY_BURST_LIMIT, 60)
+    if not burst.allowed:
+        metrics_registry.record_quota_exhausted("recovery_burst")
+        audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="recovery_burst", path=request.path)
+        return RateLimiter.make_429_response(
+            burst.retry_after, message="Too many recovery requests. Please try again later."
+        )
+    ip_key = login_rate_limiter.recovery_ip_key("rst", client_ip)
+    allowed, retry_after = login_rate_limiter.check(ip_key)
+    if not allowed:
+        metrics_registry.record_quota_exhausted("recovery_lockout")
+        audit_log("auth_recovery_lockout", level=logging.WARNING, retry_after=retry_after, path=request.path)
+        return RateLimiter.make_429_response(
+            retry_after, message="Too many failed recovery attempts. Please try again later."
+        )
+    data = _request_data(V1PasswordResetConfirmRequestSchema)
+    try:
+        res = consume_password_reset_token(data["token"], data["new_password"])
+    except InvalidResetTokenError:
+        admitted, rec_retry = login_rate_limiter.record_failure_if_allowed(ip_key)
+        if not admitted:
+            metrics_registry.record_quota_exhausted("recovery_lockout")
+            audit_log("auth_recovery_lockout", level=logging.WARNING, retry_after=rec_retry, path=request.path)
+            return RateLimiter.make_429_response(
+                rec_retry, message="Too many failed recovery attempts. Please try again later."
+            )
+        audit_log("auth_password_reset_failed", level=logging.WARNING)
+        return _error_response("invalid_reset_token", "Password reset token is invalid or expired.", 400)
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from None
+
+    login_rate_limiter.record_success(ip_key)
+    audit_log("auth_password_reset_completed", tenant_id=res["tenant_id"], user_id=res["user_id"])
+    return jsonify({"success": True}), 200
+
+
+@app.route("/api/v1/auth/recover", methods=["POST"])
+def api_v1_auth_recover():
+    client_ip, _ = _get_client_context()
+    burst = rate_limiter.check_endpoint_burst("auth_recovery", client_ip, settings.RECOVERY_BURST_LIMIT, 60)
+    if not burst.allowed:
+        metrics_registry.record_quota_exhausted("recovery_burst")
+        audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="recovery_burst", path=request.path)
+        return RateLimiter.make_429_response(
+            burst.retry_after, message="Too many recovery requests. Please try again later."
+        )
+    ip_key = login_rate_limiter.recovery_ip_key("rec", client_ip)
+    allowed, retry_after = login_rate_limiter.check(ip_key)
+    if not allowed:
+        metrics_registry.record_quota_exhausted("recovery_lockout")
+        audit_log("auth_recovery_lockout", level=logging.WARNING, retry_after=retry_after, path=request.path)
+        return RateLimiter.make_429_response(
+            retry_after, message="Too many failed recovery attempts. Please try again later."
+        )
+    data = _request_data(V1AccountRecoverRequestSchema)
+    user = data["username"].strip()
+    tenant_slug = (data.get("tenant") or "").strip() or None
+    acct_key = login_rate_limiter.recovery_account_key(_resolve_lockout_tenant_id(tenant_slug), user)
+    acct_allowed, acct_retry = login_rate_limiter.check(acct_key)
+    if not acct_allowed:
+        metrics_registry.record_quota_exhausted("recovery_lockout")
+        audit_log("auth_recovery_lockout", level=logging.WARNING, retry_after=acct_retry, scope="account", path=request.path)
+        return RateLimiter.make_429_response(
+            acct_retry, message="Too many failed recovery attempts. Please try again later."
+        )
+    try:
+        res = recover_account_with_code(user, data["recovery_code"], data["new_password"], tenant_slug=tenant_slug)
+    except InvalidCredentialsError:
+        admitted_ip, retry_ip = login_rate_limiter.record_failure_if_allowed(ip_key)
+        admitted_acct, retry_acct = login_rate_limiter.record_failure_if_allowed(acct_key)
+        if not admitted_ip or not admitted_acct:
+            rec_retry = max(retry_ip, retry_acct, 1)
+            metrics_registry.record_quota_exhausted("recovery_lockout")
+            audit_log("auth_recovery_lockout", level=logging.WARNING, retry_after=rec_retry, path=request.path)
+            return RateLimiter.make_429_response(
+                rec_retry, message="Too many failed recovery attempts. Please try again later."
+            )
+        audit_log("auth_account_recovery_failed", level=logging.WARNING)
+        return _error_response("invalid_recovery_credentials", "Account recovery credentials are invalid.", 401)
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from None
+
+    login_rate_limiter.record_success(ip_key)
+    login_rate_limiter.record_success(acct_key)
+    audit_log(
+        "auth_account_recovered",
+        tenant_id=res["tenant_id"],
+        user_id=res["user_id"],
+        remaining_recovery_codes=res["remaining_recovery_codes"],
+    )
+    return jsonify({"success": True, "remaining_recovery_codes": res["remaining_recovery_codes"]}), 200
+
+
+@app.route("/api/v1/users", methods=["GET"])
+def api_v1_users_list():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    return jsonify({"success": True, "users": list_users(tid)}), 200
+
+
+@app.route("/api/v1/users", methods=["POST"])
+def api_v1_users_create():
+    data = _request_data(V1UserCreateRequestSchema)
+    err = _enforce_m2m_user_role_ceiling(data["role"])
+    if err is not None:
+        return err
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    try:
+        user_rec = create_user(
+            data["username"],
+            data["password"],
+            role=data["role"],
+            tenant_id=tid,
+            is_active=data["is_active"],
+            email=data.get("email"),
+            enforce_policy=True,
+        )
+    except DuplicateUserError as exc:
+        raise ConflictError(str(exc)) from None
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from None
+    audit_log("admin_user_created", tenant_id=tid, target_user_id=user_rec["id"], role=user_rec["role"])
+    return jsonify({"success": True, "user": user_rec}), 201
+
+
+@app.route("/api/v1/users/<user_id>", methods=["PATCH"])
+def api_v1_users_update(user_id):
+    model = _request_model(V1UserUpdateRequestSchema)
+    fields_set = model.model_fields_set
+    if not fields_set:
+        raise RequestValidationError("Provide at least one field to update.")
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    target = get_user_by_id(user_id, tid)
+    if target is None:
+        raise NotFoundError("User not found.")
+    err = _enforce_m2m_user_role_ceiling(target["role"])
+    if err is not None:
+        return err
+    new_role = model.role if "role" in fields_set else None
+    if "role" in fields_set and new_role is None:
+        raise RequestValidationError("Role cannot be null.")
+    if new_role is not None:
+        err = _enforce_m2m_user_role_ceiling(new_role)
+        if err is not None:
+            return err
+    new_active = model.is_active if "is_active" in fields_set else None
+    if "is_active" in fields_set and new_active is None:
+        raise RequestValidationError("is_active cannot be null.")
+    email_arg = model.email if "email" in fields_set else _UNSET
+    caller_m2m = getattr(g, "m2m_principal", None)
+    try:
+        updated = update_user(
+            user_id,
+            tid,
+            actor_user_id=getattr(g, "current_user_id", None),
+            role=new_role,
+            email=email_arg,
+            is_active=new_active,
+            max_target_permissions=caller_m2m.effective_permissions if caller_m2m is not None else None,
+        )
+    except PermissionError:
+        audit_log("auth_forbidden", level=logging.WARNING, reason="m2m_user_escalation_denied", path=request.path)
+        return _error_response(
+            "forbidden_role",
+            "M2M clients cannot manage or provision users with permissions exceeding their own.",
+            403,
+        )
+    except (NotFoundError, ConflictError):
+        raise
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from None
+    audit_log(
+        "admin_user_updated",
+        tenant_id=tid,
+        target_user_id=user_id,
+        role=updated["role"],
+        is_active=updated["is_active"],
+    )
+    return jsonify({"success": True, "user": updated}), 200
+
+
+@app.route("/api/v1/users/<user_id>/reset-token", methods=["POST"])
+def api_v1_users_reset_token(user_id):
+    data = _request_data(V1PasswordResetTokenCreateRequestSchema)
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    target = get_user_by_id(user_id, tid)
+    if target is None:
+        raise NotFoundError("User not found.")
+    err = _enforce_m2m_user_role_ceiling(target["role"])
+    if err is not None:
+        return err
+    caller_m2m = getattr(g, "m2m_principal", None)
+    try:
+        tok_rec = create_password_reset_token(
+            user_id,
+            tid,
+            ttl_seconds=data.get("ttl_seconds"),
+            created_by=getattr(g, "current_user", None),
+            created_by_user_id=getattr(g, "current_user_id", None),
+            max_target_permissions=caller_m2m.effective_permissions if caller_m2m is not None else None,
+        )
+    except PermissionError:
+        audit_log("auth_forbidden", level=logging.WARNING, reason="m2m_user_escalation_denied", path=request.path)
+        return _error_response(
+            "forbidden_role",
+            "M2M clients cannot manage or provision users with permissions exceeding their own.",
+            403,
+        )
+    except (NotFoundError, ConflictError):
+        raise
+    except ValueError as exc:
+        raise RequestValidationError(str(exc)) from None
+    audit_log(
+        "auth_reset_token_issued",
+        tenant_id=tid,
+        target_user_id=user_id,
+        token_prefix=tok_rec["token_prefix"],
+        expires_at=tok_rec["expires_at"],
+    )
+    return jsonify({"success": True, **tok_rec}), 200
+
+
+@app.route("/api/v1/users/<user_id>/unlock", methods=["POST"])
+def api_v1_users_unlock(user_id):
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    target = get_user_by_id(user_id, tid)
+    if target is None:
+        raise NotFoundError("User not found.")
+    err = _enforce_m2m_user_role_ceiling(target["role"])
+    if err is not None:
+        return err
+    login_rate_limiter.clear_account_lockout(tid, target["username"], user_id=user_id)
+    audit_log("admin_user_unlocked", tenant_id=tid, target_user_id=user_id)
+    return jsonify({"success": True, "user_id": user_id, "unlocked": True}), 200
+
+
+@app.route("/api/v1/users/<user_id>/revoke-sessions", methods=["POST"])
+def api_v1_users_revoke_sessions(user_id):
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    target = get_user_by_id(user_id, tid)
+    if target is None:
+        raise NotFoundError("User not found.")
+    err = _enforce_m2m_user_role_ceiling(target["role"])
+    if err is not None:
+        return err
+    revoked = session_store.revoke_user_sessions(user_id, tenant_id=tid)
+    audit_log("admin_user_sessions_revoked", tenant_id=tid, target_user_id=user_id, sessions_revoked=revoked)
+    return jsonify({"success": True, "user_id": user_id, "sessions_revoked": revoked}), 200
 
 
 @app.route("/mcp", methods=["POST", "GET", "DELETE"])

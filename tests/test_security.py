@@ -75,10 +75,27 @@ API_CONTRACTS = {
     ("/api/v1/m2m/keys", "GET"),
     ("/api/v1/m2m/keys", "POST"),
     ("/api/v1/m2m/keys/<key_id>", "DELETE"),
+    ("/api/v1/account/password", "POST"),
+    ("/api/v1/account/recovery-codes", "POST"),
+    ("/api/v1/auth/password-reset/confirm", "POST"),
+    ("/api/v1/auth/recover", "POST"),
+    ("/api/v1/users", "GET"),
+    ("/api/v1/users", "POST"),
+    ("/api/v1/users/<user_id>", "PATCH"),
+    ("/api/v1/users/<user_id>/reset-token", "POST"),
+    ("/api/v1/users/<user_id>/unlock", "POST"),
+    ("/api/v1/users/<user_id>/revoke-sessions", "POST"),
 }
 
 
-PUBLIC = {"/api/health", "/api/me", "/api/login", "/api/logout"}
+PUBLIC = {
+    "/api/health",
+    "/api/me",
+    "/api/login",
+    "/api/logout",
+    "/api/v1/auth/password-reset/confirm",
+    "/api/v1/auth/recover",
+}
 
 
 @pytest.fixture
@@ -151,11 +168,36 @@ def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client,
         created_key = client.post('/api/v1/m2m/keys', json={'name': 'contract-key', 'role': 'operator', 'scopes': ['read']})
         assert created_key.status_code == 200
         key_id = created_key.get_json()['key']['id']
+    user_id = 'x'
+    reset_token = ''
+    recovery_code = ''
+    recovery_username = 'contract_user'
+    contract_pw = 'ContractUser!2026'
+    if path.startswith('/api/v1/account/') or path.startswith('/api/v1/auth/') or path.startswith('/api/v1/users'):
+        from app.core.auth import create_password_reset_token, generate_recovery_codes
+        admin_pw = 'ContractAdmin!2026'
+        create_user('contract_admin', admin_pw, role='admin')
+        target = create_user(recovery_username, contract_pw, role='operator')
+        user_id = target['id']
+        client.post('/api/logout')
+        assert client.post('/api/login', json={
+            'username': 'contract_admin', 'password': admin_pw,
+        }).status_code == 200
+        if path == '/api/v1/auth/password-reset/confirm':
+            reset_token = create_password_reset_token(user_id, 'default')['reset_token']
+        elif path == '/api/v1/auth/recover':
+            recovery_code = generate_recovery_codes(user_id, 'default', contract_pw)[0]
+        elif path.startswith('/api/v1/account/'):
+            client.post('/api/logout')
+            assert client.post('/api/login', json={
+                'username': recovery_username, 'password': contract_pw,
+            }).status_code == 200
     url = (
         path.replace('<decision_id>', decision)
         .replace('<thread_id>', chat)
         .replace('<job_id>', job_id)
         .replace('<key_id>', key_id)
+        .replace('<user_id>', user_id)
     )
     payloads = {
         '/api/login': {'username': settings.ADMIN_USER, 'password': settings.ADMIN_PASSWORD},
@@ -182,9 +224,29 @@ def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client,
         },
         '/api/v1/content/<thread_id>/resume': {'approved': True, 'feedback': 'Approved in contract test'},
         '/api/v1/m2m/keys': {'name': 'contract-create-key', 'role': 'operator', 'scopes': ['read', 'execute_ai']},
+        '/api/v1/account/password': {'current_password': contract_pw, 'new_password': 'ContractNewUser!2026'},
+        '/api/v1/account/recovery-codes': {'current_password': contract_pw},
+        '/api/v1/auth/password-reset/confirm': {'token': reset_token, 'new_password': 'ContractResetPw!2026'},
+        '/api/v1/auth/recover': {
+            'username': recovery_username,
+            'recovery_code': recovery_code,
+            'new_password': 'ContractRecovPw!2026',
+        },
+        '/api/v1/users': {
+            'username': 'contract_new_user',
+            'password': 'NewContractPw!2026',
+            'role': 'viewer',
+            'email': 'contract_new@example.com',
+        },
+        '/api/v1/users/<user_id>': {'role': 'viewer'},
     }
-    response = client.open(url, method=method, json=payloads.get(path, {}) if method == 'POST' else None)
-    assert response.status_code == 200, (path, response.get_data(as_text=True))
+    response = client.open(
+        url,
+        method=method,
+        json=payloads.get(path, {}) if method in ('POST', 'PATCH') else None,
+    )
+    expected_status = 201 if (path == '/api/v1/users' and method == 'POST') else 200
+    assert response.status_code == expected_status, (path, response.get_data(as_text=True))
     if path == '/api/export/markdown':
         assert response.mimetype == 'text/markdown'
     elif path == '/api/v1/docs':
@@ -203,8 +265,14 @@ def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client,
 
 @pytest.mark.parametrize('path,method', sorted(API_CONTRACTS - {(p, m) for p, m in API_CONTRACTS if p in PUBLIC}))
 def test_every_protected_route_rejects_anonymous_requests(security_client, path, method):
-    url = path.replace('<decision_id>', 'x').replace('<thread_id>', 'x').replace('<job_id>', 'x').replace('<key_id>', 'x')
-    response = security_client.open(url, method=method, json={} if method == 'POST' else None)
+    url = (
+        path.replace('<decision_id>', 'x')
+        .replace('<thread_id>', 'x')
+        .replace('<job_id>', 'x')
+        .replace('<key_id>', 'x')
+        .replace('<user_id>', 'x')
+    )
+    response = security_client.open(url, method=method, json={} if method in ('POST', 'PATCH') else None)
     assert response.status_code == 401
 
 
@@ -237,7 +305,13 @@ def test_both_credentials_reach_fixed_length_constant_time_comparison(security_c
 
 
 @pytest.mark.parametrize('origin', ['https://attacker.invalid', 'null'])
-@pytest.mark.parametrize('path', ['/api/login', '/api/logout', '/api/run'])
+@pytest.mark.parametrize('path', [
+    '/api/login',
+    '/api/logout',
+    '/api/run',
+    '/api/v1/auth/password-reset/confirm',
+    '/api/v1/auth/recover',
+])
 def test_disallowed_origin_cannot_mutate_even_with_a_valid_cookie(security_client, origin, path):
     assert login(security_client).status_code == 200
     with patch('app.services.llm_service.LLMService.generate') as generate:
@@ -248,6 +322,9 @@ def test_disallowed_origin_cannot_mutate_even_with_a_valid_cookie(security_clien
 
 
 def test_allowed_origin_and_nonbrowser_clients_still_work(security_client):
+    assert security_client.post('/api/run', json={'goal': 'Launch B200'}, headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403
+    assert security_client.post('/api/v1/auth/password-reset/confirm', json={}, headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403
+    assert security_client.post('/api/v1/auth/recover', json={}, headers={'Sec-Fetch-Site': 'cross-site'}).status_code == 403
     assert login(security_client, headers={'Origin': 'http://localhost:5173'}).status_code == 200
     assert security_client.get('/api/me').get_json()['authenticated'] is True
     assert login(security_client).status_code == 200
