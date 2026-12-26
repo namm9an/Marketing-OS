@@ -5,6 +5,7 @@ Marketing OS v2.0 Application Server Entrypoint (Enterprise Hardened)
 import contextlib
 import hmac
 import hashlib
+import inspect
 import ipaddress
 import json
 import logging
@@ -34,7 +35,7 @@ from app.core.schemas import (
     RunRequestSchema, ChatRequestSchema, TriageRequestSchema,
     LoginRequestSchema, DigestRequestSchema, DecisionReviewRequestSchema, ExportRequestSchema,
     V1RunRequestSchema, V1ChatRequestSchema, V1TriageRequestSchema,
-    V1DigestRequestSchema, V1DecisionReviewRequestSchema,
+    V1DigestRequestSchema, V1DecisionReviewRequestSchema, V1M2MKeyCreateRequestSchema,
     RunResponseSchema, ChatOutputSchema, TriageOutputSchema, DigestResponseSchema,
 )
 from app.core.exceptions import (
@@ -51,6 +52,7 @@ from app.core.exceptions import (
 )
 from app.core.auth import (
     DEFAULT_TENANT_ID,
+    ROLE_PERMISSIONS,
     VALID_ROLES,
     authenticate_user,
     get_tenant,
@@ -60,6 +62,16 @@ from app.core.auth import (
     reset_tenant_context,
     set_tenant_context,
 )
+from app.core.m2m_auth import (
+    create_m2m_api_key,
+    effective_permissions_for,
+    extract_and_authenticate_m2m,
+    list_m2m_api_keys,
+    revoke_m2m_api_key,
+)
+from app.interop.a2a_server import build_agent_card, handle_a2a_post
+from app.interop.mcp_server import handle_mcp_delete, handle_mcp_get, handle_mcp_post
+from app.interop.openapi import build_openapi_spec, render_openapi_docs_html
 from app.core.security import (
     PromptInjectionError,
     validate_prompt,
@@ -136,7 +148,19 @@ FRONTEND_DIST = settings.BASE_DIR / "frontend" / "dist"
 app = Flask(__name__, static_folder=str(FRONTEND_DIST), static_url_path="")
 # Lower payload boundary from 16MB to 64KB
 app.config["MAX_CONTENT_LENGTH"] = MAX_PAYLOAD_BYTES  # 64 KB max payload limit
-CORS(app, origins=settings.get_allowed_origins(), supports_credentials=True)
+CORS(
+    app,
+    origins=settings.get_allowed_origins(),
+    supports_credentials=True,
+    expose_headers=[
+        "Mcp-Session-Id",
+        "MCP-Protocol-Version",
+        "Retry-After",
+        "X-Request-Id",
+        "Location",
+        "X-Idempotent-Replayed",
+    ],
+)
 
 # Reverse proxy support is enabled only for explicitly trusted socket peers.
 if settings.TRUST_FORWARDED_FOR:
@@ -150,6 +174,8 @@ if settings.TRUST_FORWARDED_FOR:
 SESSION_COOKIE = "auth_session"
 CSRF_COOKIE = "csrf_token"
 _OPEN_API_PATHS = {"/api/health", "/api/login", "/api/logout", "/api/me"}
+_INTEROP_GUARDED_PATHS = frozenset({"/mcp", "/a2a"})
+_PUBLIC_WELL_KNOWN_PATHS = frozenset({"/.well-known/agent.json", "/.well-known/agent-card.json"})
 _HEAVY_READ_PATHS = {
     "/api/history",
     "/api/digest/network",
@@ -159,6 +185,32 @@ _HEAVY_READ_PATHS = {
 }
 _ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _is_guarded_api_path(path: str) -> bool:
+    return path.startswith("/api/") or path in _INTEROP_GUARDED_PATHS or path.startswith(("/mcp/", "/a2a/"))
+
+
+def _is_m2m_enabled_path(path: str) -> bool:
+    return path.startswith("/api/v1/") or path in _INTEROP_GUARDED_PATHS or path.startswith(("/mcp/", "/a2a/"))
+
+
+def _canonical_base_url() -> str:
+    """Return trusted canonical public base URL without reflecting arbitrary Host headers."""
+    configured = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
+    if configured:
+        return configured
+    candidate = request.host_url.rstrip("/")
+    if candidate in set(settings.get_allowed_origins()):
+        return candidate
+    return ""
+
+
+def _actor_has_permission(permission: str) -> bool:
+    eff_perms = getattr(g, "effective_permissions", None)
+    if eff_perms is not None:
+        return permission in eff_perms
+    return has_permission(getattr(g, "current_role", None), permission)
 
 
 def _error_response(
@@ -300,43 +352,58 @@ def _get_client_context():
 
 def _enforce_quotas(fan_out: int = 1):
     """
-    Check visitor-action quota and global Gemini capacity before performing LLM work.
+    Check visitor/M2M-client action quota and global live LLM capacity before performing LLM work.
     Returns HTTP 429 response tuple if quota is exceeded, else None.
-    Identity semantics: Authenticated users are tracked by user:<tenant_id>:<user_id_or_username>
-    so cookie rotation cannot bypass daily limits; unauthenticated callers fall back to hashed
-    session or IP. Client IP acts as a higher abuse ceiling (settings.IP_DAILY_LIMIT).
     """
     client_ip, _ = _get_client_context()
-    user_key = getattr(g, "current_user_id", None) or getattr(g, "current_user", None)
-    if user_key:
-        tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
-        identity = f"user:{tid}:{user_key}"
+    m2m_principal = getattr(g, "m2m_principal", None)
+    visitor_limit_override = None
+    if m2m_principal is not None:
+        identity = f"m2m:{m2m_principal.tenant_id}:{m2m_principal.client_id}"
+        visitor_limit_override = m2m_principal.daily_limit
     else:
-        session_id = getattr(g, "session_token", None) or request.cookies.get(SESSION_COOKIE)
-        if session_id:
-            try:
-                identity = f"session:{SessionStore.hash_token(session_id)}"
-            except UnicodeEncodeError:
-                identity = f"ip:{client_ip}"
+        user_key = getattr(g, "current_user_id", None) or getattr(g, "current_user", None)
+        if user_key:
+            tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+            identity = f"user:{tid}:{user_key}"
         else:
-            identity = f"ip:{client_ip}"
+            session_id = getattr(g, "session_token", None) or request.cookies.get(SESSION_COOKIE)
+            if session_id:
+                try:
+                    identity = f"session:{SessionStore.hash_token(session_id)}"
+                except UnicodeEncodeError:
+                    identity = f"ip:{client_ip}"
+            else:
+                identity = f"ip:{client_ip}"
 
-    # 1. Global Gemini Capacity Reservation (skipped in mock mode when no provider key is set):
+    # 1. Global Live LLM Capacity Reservation (provider-aware across Gemini, Vertex, Bedrock, Foundry):
     g.quota_reservation_id = None
-    if (settings.GEMINI_API_KEY or "").strip():
+    if settings.is_live_llm_configured():
         has_cap, res_id, retry_after = rate_limiter.reserve_capacity(fan_out)
         if not has_cap:
             metrics_registry.record_quota_exhausted("global_gemini")
             audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="global_gemini", fan_out=fan_out)
+            prov_label = "Gemini" if (settings.LLM_PROVIDER or "gemini_api").strip().lower() == "gemini_api" else "LLM"
             return RateLimiter.make_429_response(
                 retry_after,
-                message=f"Insufficient global daily Gemini API quota remaining for workflow (needs {fan_out} calls)",
+                message=f"Insufficient global daily {prov_label} API quota remaining for workflow (needs {fan_out} calls)",
             )
         g.quota_reservation_id = res_id
 
-    # 2. Visitor Action Quota: proportional to fan_out units PLUS IP abuse ceiling
+    # 2. Visitor / M2M Client Action Quota: proportional to fan_out units PLUS IP abuse ceiling
+    ip_limit_override = (
+        max(int(settings.IP_DAILY_LIMIT), int(m2m_principal.daily_limit))
+        if m2m_principal is not None
+        else None
+    )
     try:
-        v_res = rate_limiter.acquire_visitor_action(identity, client_ip=client_ip, units=fan_out)
+        v_res = rate_limiter.acquire_visitor_action(
+            identity,
+            client_ip=client_ip,
+            units=fan_out,
+            visitor_limit_override=visitor_limit_override,
+            ip_limit_override=ip_limit_override,
+        )
     except Exception:
         if getattr(g, "quota_reservation_id", None):
             rate_limiter.release_reservation(g.quota_reservation_id)
@@ -348,8 +415,10 @@ def _enforce_quotas(fan_out: int = 1):
             g.quota_reservation_id = None
         metrics_registry.record_quota_exhausted(v_res.limit_type or "visitor_action")
         audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type=v_res.limit_type, fan_out=fan_out)
+        eff_limit = visitor_limit_override if visitor_limit_override is not None else rate_limiter.visitor_daily_limit
+        actor_label = "M2M client" if m2m_principal is not None else "visitor"
         msg = (
-            f"Daily visitor AI action limit reached ({rate_limiter.visitor_daily_limit} actions/day)"
+            f"Daily {actor_label} AI action limit reached ({eff_limit} actions/day)"
             if v_res.limit_type == "visitor_action"
             else "Daily IP address action limit reached (abuse ceiling)"
         )
@@ -365,8 +434,12 @@ def request_entity_too_large(error):
 
 @app.errorhandler(405)
 def method_not_allowed(error):
-    if request.path.startswith("/api/"):
-        return _error_response("method_not_allowed", "Method not allowed", 405)
+    if _is_guarded_api_path(request.path) or request.path in _PUBLIC_WELL_KNOWN_PATHS:
+        resp, status = _error_response("method_not_allowed", "Method not allowed", 405)
+        valid_methods = getattr(error, "valid_methods", None)
+        if valid_methods:
+            resp.headers["Allow"] = ", ".join(sorted(valid_methods))
+        return resp, status
     return error
 
 
@@ -408,7 +481,7 @@ def handle_app_exception(error: AppException):
 @app.errorhandler(Exception)
 def handle_unexpected_exception(error: Exception):
     if isinstance(error, HTTPException):
-        if request.path.startswith("/api/"):
+        if _is_guarded_api_path(request.path) or request.path in _PUBLIC_WELL_KNOWN_PATHS:
             code = int(error.code or 500)
             return _error_response("http_error", error.description or "HTTP error", code)
         return error
@@ -472,7 +545,16 @@ def _before_request():
     bind_log_context(request_id=g.request_id, trace_id=g.trace_id)
 
     path = request.path
-    if path.startswith("/api/") and request.method not in {"GET", "HEAD", "OPTIONS"}:
+    if request.method == "OPTIONS":
+        return None
+    m2m_allowed_here = _is_m2m_enabled_path(path)
+    m2m_header_present = m2m_allowed_here and (
+        (request.headers.get("Authorization") is not None and str(request.headers.get("Authorization")) != "")
+        or (request.headers.get("X-API-Key") is not None and str(request.headers.get("X-API-Key")) != "")
+    )
+    if _is_guarded_api_path(path) and request.method not in {"GET", "HEAD", "OPTIONS"} and (
+        not m2m_header_present or path in _OPEN_API_PATHS
+    ):
         origin = request.headers.get("Origin")
         allowed = set(settings.get_allowed_origins()) | {request.host_url.rstrip("/")}
         if (origin is not None and origin not in allowed) or (
@@ -480,16 +562,93 @@ def _before_request():
         ):
             audit_log("auth_forbidden", level=logging.WARNING, reason="origin_not_allowed", path=path, method=request.method)
             return _error_response("origin_not_allowed", "Request origin is not allowed.", 403)
-    if path.startswith("/api/") and path not in _OPEN_API_PATHS:
-        if not _is_authed():
-            audit_log("auth_unauthorized", level=logging.WARNING, path=path, method=request.method)
+    if _is_guarded_api_path(path) and path not in _OPEN_API_PATHS:
+        if not m2m_allowed_here and (request.headers.get("Authorization") or "").strip():
+            audit_log("auth_unauthorized", level=logging.WARNING, path=path, method=request.method, reason="authorization_not_supported_on_legacy_route")
             return _error_response("authentication_required", "Authentication required", 401)
-        bind_log_context(tenant_id=getattr(g, "tenant_id", None), user_id=getattr(g, "current_user_id", None))
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and not _csrf_is_valid(getattr(g, "csrf_token", "") or ""):
-            audit_log("auth_forbidden", level=logging.WARNING, reason="csrf_token_invalid", path=path, method=request.method)
-            return _error_response("csrf_token_invalid", "Missing or invalid CSRF token.", 403)
+        m2m_supplied, m2m_principal, m2m_reason = (
+            extract_and_authenticate_m2m(request.headers) if m2m_allowed_here else (False, None, None)
+        )
+        if m2m_supplied:
+            if m2m_principal is None:
+                audit_log(
+                    "auth_unauthorized",
+                    level=logging.WARNING,
+                    path=path,
+                    method=request.method,
+                    reason=m2m_reason or "invalid_m2m_credentials",
+                )
+                resp, code = _error_response("authentication_required", "Authentication required", 401)
+                resp.headers["WWW-Authenticate"] = 'Bearer realm="assay"'
+                return resp, code
+            g.auth_method = m2m_principal.auth_method
+            g.m2m_principal = m2m_principal
+            g.current_user = m2m_principal.subject
+            g.current_user_id = m2m_principal.client_id
+            g.current_role = m2m_principal.role
+            g.effective_permissions = m2m_principal.effective_permissions
+            g.tenant_id = m2m_principal.tenant_id
+            g.target_org = m2m_principal.tenant_name
+            g.target_industry = m2m_principal.tenant_industry
+            g.csrf_token = ""
+            prev_tok = getattr(g, "_tenant_ctx_token", None)
+            if prev_tok is not None:
+                reset_tenant_context(prev_tok)
+            g._tenant_ctx_token = set_tenant_context(
+                tenant_id=m2m_principal.tenant_id,
+                tenant_name=m2m_principal.tenant_name,
+                tenant_industry=m2m_principal.tenant_industry,
+                user_id=m2m_principal.client_id,
+                username=m2m_principal.subject,
+                role=m2m_principal.role,
+            )
+            bind_log_context(tenant_id=g.tenant_id, user_id=g.current_user_id)
+            m2m_burst = rate_limiter.check_endpoint_burst(
+                "m2m",
+                f"{m2m_principal.tenant_id}:{m2m_principal.client_id}",
+                m2m_principal.burst_limit,
+                60,
+            )
+            if not m2m_burst.allowed:
+                metrics_registry.record_quota_exhausted("m2m_burst")
+                audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="m2m_burst", path=path)
+                return RateLimiter.make_429_response(
+                    m2m_burst.retry_after,
+                    message="M2M client burst rate limit exceeded. Please try again later.",
+                )
+        else:
+            if not _is_authed():
+                audit_log("auth_unauthorized", level=logging.WARNING, path=path, method=request.method)
+                resp, code = _error_response("authentication_required", "Authentication required", 401)
+                if m2m_allowed_here:
+                    resp.headers["WWW-Authenticate"] = 'Bearer realm="assay"'
+                return resp, code
+            g.auth_method = "session"
+            g.m2m_principal = None
+            g.effective_permissions = ROLE_PERMISSIONS.get(getattr(g, "current_role", ""), frozenset())
+            bind_log_context(tenant_id=getattr(g, "tenant_id", None), user_id=getattr(g, "current_user_id", None))
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and not _csrf_is_valid(getattr(g, "csrf_token", "") or ""):
+                audit_log("auth_forbidden", level=logging.WARNING, reason="csrf_token_invalid", path=path, method=request.method)
+                return _error_response("csrf_token_invalid", "Missing or invalid CSRF token.", 403)
+            if path in _INTEROP_GUARDED_PATHS:
+                client_ip, _ = _get_client_context()
+                cookie_actor = getattr(g, "current_user_id", None) or getattr(g, "current_user", None) or client_ip
+                interop_burst = rate_limiter.check_endpoint_burst(
+                    "interop_cookie",
+                    f"{getattr(g, 'tenant_id', DEFAULT_TENANT_ID)}:{cookie_actor}",
+                    settings.M2M_DEFAULT_BURST_LIMIT,
+                    60,
+                )
+                if not interop_burst.allowed:
+                    metrics_registry.record_quota_exhausted("interop_burst")
+                    audit_log("rate_limit_exceeded", level=logging.WARNING, limit_type="interop_burst", path=path)
+                    return RateLimiter.make_429_response(
+                        interop_burst.retry_after,
+                        message="Too many interop requests. Please slow down and try again.",
+                    )
+
         role = getattr(g, "current_role", None)
-        if not has_permission(role, "read"):
+        if not _actor_has_permission("read"):
             audit_log("auth_forbidden", level=logging.WARNING, reason="forbidden_role", role=role, path=path, method=request.method)
             return _error_response("forbidden_role", "Insufficient role permissions.", 403)
         if request.method == "GET" and path in _HEAVY_READ_PATHS:
@@ -502,19 +661,23 @@ def _before_request():
                     burst.retry_after,
                     message="Too many read requests. Please slow down and try again.",
                 )
-        if request.method == "POST" and path in _AI_MUTATING_PATHS and not has_permission(role, "execute_ai"):
+        if request.method == "POST" and path in _AI_MUTATING_PATHS and not _actor_has_permission("execute_ai"):
             audit_log("auth_forbidden", level=logging.WARNING, reason="execute_ai_denied", role=role, path=path)
             return _error_response("forbidden_role", "Insufficient role permissions for AI execution.", 403)
         if request.method == "POST" and (
             path.startswith("/api/decisions/") or path.startswith("/api/v1/decisions/")
         ) and path.endswith("/review"):
-            if not has_permission(role, "review_decision"):
+            if not _actor_has_permission("review_decision"):
                 audit_log("auth_forbidden", level=logging.WARNING, reason="review_decision_denied", role=role, path=path)
                 return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may review decisions.", 403)
         if request.method == "POST" and path.startswith("/api/v1/content/") and path.endswith("/resume"):
-            if not has_permission(role, "review_decision"):
+            if not _actor_has_permission("review_decision"):
                 audit_log("auth_forbidden", level=logging.WARNING, reason="resume_content_denied", role=role, path=path)
                 return _error_response("forbidden_role", "Only cmo_reviewer or admin roles may resume escalated content.", 403)
+        if path.startswith("/api/v1/m2m/keys"):
+            if not _actor_has_permission("manage_users"):
+                audit_log("auth_forbidden", level=logging.WARNING, reason="manage_m2m_keys_denied", role=role, path=path)
+                return _error_response("forbidden_role", "Only admin role with manage_users permission may manage M2M keys.", 403)
 
 
 @app.teardown_request
@@ -574,7 +737,13 @@ def _response_boundaries(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-    if request.path.startswith("/api/"):
+    if request.path == "/api/v1/docs":
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+    elif _is_guarded_api_path(request.path) or request.path in _PUBLIC_WELL_KNOWN_PATHS:
         response.headers.setdefault(
             "Content-Security-Policy",
             "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -590,11 +759,12 @@ def _response_boundaries(response):
         )
     if request.is_secure or settings.SESSION_COOKIE_SECURE:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    if request.path.startswith("/api/"):
-        # Includes authentication errors, exports and health; never let shared
-        # caches replay another browser's session/decision response.
+    if _is_guarded_api_path(request.path):
+        # Includes authentication errors, exports, MCP, A2A, and health; never let shared
+        # caches replay another principal's session/token/decision response.
         response.headers["Cache-Control"] = "no-store, private"
         response.vary.add("Cookie")
+        response.vary.add("Authorization")
     return response
 
 
@@ -999,6 +1169,14 @@ def _validate_social_options(opts: Optional[Dict[str, Any]]) -> Optional[Dict[st
             if isinstance(cp.get(list_field), list):
                 cp[list_field] = [validate_prompt(x, max_chars=200) if isinstance(x, str) else x for x in cp[list_field]]
         cleaned["custom_persona"] = cp
+    if cleaned.get("voice_rules") and isinstance(cleaned["voice_rules"], dict):
+        vr = dict(cleaned["voice_rules"])
+        for list_field in ("tone_overrides", "required_terms", "banned_terms"):
+            if isinstance(vr.get(list_field), list):
+                vr[list_field] = [validate_prompt(x, max_chars=200) if isinstance(x, str) else x for x in vr[list_field]]
+        cleaned["voice_rules"] = vr
+    if isinstance(cleaned.get("thread_id"), str) and cleaned["thread_id"]:
+        cleaned["thread_id"] = validate_prompt(cleaned["thread_id"], max_chars=128).strip()
     return cleaned
 
 
@@ -1139,6 +1317,7 @@ def api_decision_detail(decision_id):
 def _execute_decision_review(decision_id: str, data: Dict[str, Any]):
     reason = data["reason"]
     tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    m2m = getattr(g, "m2m_principal", None)
 
     def _op():
         if not review_decision(
@@ -1147,6 +1326,8 @@ def _execute_decision_review(decision_id: str, data: Dict[str, Any]):
             g.current_user,
             reason,
             reviewer_user_id=getattr(g, "current_user_id", None),
+            owner_username=getattr(m2m, "owner_username", None),
+            owner_user_id=getattr(m2m, "owner_user_id", None),
             tenant_id=tid,
         ):
             raise NotFoundError("unknown decision")
@@ -1579,6 +1760,8 @@ def api_v1_social_content():
         "inline_briefs": data.get("inline_briefs"),
         "standing_rules": data.get("standing_rules"),
         "custom_persona": data.get("custom_persona"),
+        "voice_rules": data.get("voice_rules"),
+        "thread_id": data.get("thread_id"),
     }) or {}
     data = {**data, **validated_opts}
     quality_mode = data["quality_mode"]
@@ -1622,6 +1805,8 @@ def api_v1_social_content_stream():
         "inline_briefs": data.get("inline_briefs"),
         "standing_rules": data.get("standing_rules"),
         "custom_persona": data.get("custom_persona"),
+        "voice_rules": data.get("voice_rules"),
+        "thread_id": data.get("thread_id"),
     }) or {}
     data = {**data, **validated_opts}
     fan_out = int(QUALITY_BUDGETS[data["quality_mode"]]["fan_out"])
@@ -1655,9 +1840,14 @@ def api_v1_social_content_stream():
 @app.route("/api/v1/content/<thread_id>/resume", methods=["POST"])
 def api_v1_content_resume(thread_id):
     data = _request_data(ContentResumeRequestSchema)
+    if str(thread_id or "").startswith("a2a-"):
+        raise ConflictError("A2A-managed content threads must be resumed via POST /a2a.")
     tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
     reviewer = getattr(g, "current_user", None)
     reviewer_uid = getattr(g, "current_user_id", None)
+    m2m = getattr(g, "m2m_principal", None)
+    owner_name = getattr(m2m, "owner_username", None)
+    owner_uid = getattr(m2m, "owner_user_id", None)
 
     st = get_content_thread_status(tid, thread_id)
     if not st["exists"]:
@@ -1665,10 +1855,12 @@ def api_v1_content_resume(thread_id):
     if not st["interrupted"]:
         raise ConflictError("content thread is not awaiting human review")
 
-    same_uid = bool(reviewer_uid and st["created_by_user_id"] and reviewer_uid == st["created_by_user_id"])
-    same_name = bool(reviewer and st["created_by"] and reviewer.strip().lower() == st["created_by"].strip().lower())
-    if data["approved"] and (same_uid or same_name):
-        raise MakerCheckerError("Maker-checker violation: creators cannot self-approve their own escalated content.")
+    candidate_uids = {u.strip() for u in (reviewer_uid, owner_uid) if isinstance(u, str) and u.strip()}
+    candidate_names = {n.strip().lower() for n in (reviewer, owner_name) if isinstance(n, str) and n.strip()}
+    same_uid = bool(st["created_by_user_id"] and str(st["created_by_user_id"]).strip() in candidate_uids)
+    same_name = bool(st["created_by"] and str(st["created_by"]).strip().lower() in candidate_names)
+    if same_uid or same_name:
+        raise MakerCheckerError("Maker-checker violation: creators cannot review or resume their own escalated content.")
 
     if data["feedback"]:
         data["feedback"] = validate_prompt(data["feedback"])
@@ -1699,6 +1891,165 @@ def api_v1_content_resume(thread_id):
             rate_limiter.release_reservation(res_id)
 
 
+def _wrap_interop_response(body: Any, status: int, extra_headers: Dict[str, str], mimetype: str) -> Response:
+    is_stream = inspect.isgenerator(body) or (
+        not isinstance(body, (str, bytes, bytearray, dict, list))
+        and hasattr(body, "__iter__")
+        and hasattr(body, "__next__")
+    )
+    if is_stream:
+        resp = Response(stream_with_context(body), status=int(status), mimetype=mimetype)
+        close_fn = getattr(body, "close", None)
+        if callable(close_fn):
+            resp.call_on_close(close_fn)
+    elif isinstance(body, (dict, list)):
+        resp = Response(json.dumps(body), status=int(status), mimetype=mimetype)
+    elif isinstance(body, (bytes, bytearray)):
+        resp = Response(bytes(body), status=int(status), mimetype=mimetype)
+    else:
+        resp = Response("" if body is None else str(body), status=int(status), mimetype=mimetype)
+    for hdr_k, hdr_v in (extra_headers or {}).items():
+        resp.headers[hdr_k] = hdr_v
+    return resp
+
+
+@app.route("/api/v1/openapi.json", methods=["GET"])
+def api_v1_openapi_json():
+    spec = build_openapi_spec(app, server_url=_canonical_base_url())
+    return jsonify(spec), 200
+
+
+@app.route("/api/v1/docs", methods=["GET"])
+def api_v1_docs():
+    spec = build_openapi_spec(app, server_url=_canonical_base_url())
+    html_doc = render_openapi_docs_html(spec)
+    return Response(html_doc, status=200, mimetype="text/html")
+
+
+@app.route("/api/v1/m2m/keys", methods=["GET"])
+def api_v1_m2m_keys_list():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    return jsonify({"success": True, "keys": list_m2m_api_keys(tid)}), 200
+
+
+@app.route("/api/v1/m2m/keys", methods=["POST"])
+def api_v1_m2m_keys_create():
+    data = _request_data(V1M2MKeyCreateRequestSchema)
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    caller_m2m = getattr(g, "m2m_principal", None)
+    if caller_m2m is not None:
+        requested_perms = effective_permissions_for(data["role"], data["scopes"])
+        req_daily = data.get("daily_limit") if data.get("daily_limit") is not None else settings.M2M_DEFAULT_DAILY_LIMIT
+        req_burst = data.get("burst_limit") if data.get("burst_limit") is not None else settings.M2M_DEFAULT_BURST_LIMIT
+        if (
+            not requested_perms.issubset(caller_m2m.effective_permissions)
+            or int(req_daily) > int(caller_m2m.daily_limit)
+            or int(req_burst) > int(caller_m2m.burst_limit)
+        ):
+            audit_log("auth_forbidden", level=logging.WARNING, reason="m2m_key_escalation_denied", path=request.path)
+            return _error_response(
+                "forbidden_role",
+                "M2M clients cannot mint keys with higher permissions or quotas than their own.",
+                403,
+            )
+    try:
+        key_rec = create_m2m_api_key(
+            data["name"],
+            tenant_id=tid,
+            role=data["role"],
+            scopes=data["scopes"],
+            daily_limit=data.get("daily_limit"),
+            burst_limit=data.get("burst_limit"),
+            expires_in_seconds=data.get("expires_in_seconds"),
+            created_by=getattr(g, "current_user", None),
+            created_by_user_id=getattr(g, "current_user_id", None),
+        )
+    except ValueError as err:
+        raise RequestValidationError(str(err)) from None
+    audit_log("m2m_key_created", key_id=key_rec["id"], key_prefix=key_rec["key_prefix"], role=key_rec["role"])
+    return jsonify({"success": True, "key": key_rec}), 200
+
+
+@app.route("/api/v1/m2m/keys/<key_id>", methods=["DELETE"])
+def api_v1_m2m_keys_revoke(key_id):
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    revoked = revoke_m2m_api_key(key_id, tid)
+    if not revoked:
+        raise NotFoundError("unknown M2M API key")
+    audit_log("m2m_key_revoked", key_id=key_id)
+    return jsonify({"success": True, "revoked": True, "key_id": key_id}), 200
+
+
+@app.route("/mcp", methods=["POST", "GET", "DELETE"])
+def mcp_endpoint():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    headers_dict = dict(request.headers.items())
+    if request.method == "GET":
+        body, status, extra_headers, mimetype = handle_mcp_get(headers_dict, tenant_id=tid)
+        return _wrap_interop_response(body, status, extra_headers, mimetype)
+    if request.method == "DELETE":
+        body, status, extra_headers, mimetype = handle_mcp_delete(headers_dict, tenant_id=tid)
+        return _wrap_interop_response(body, status, extra_headers, mimetype)
+    client_ip, _ = _get_client_context()
+    eff_perms = getattr(g, "effective_permissions", ROLE_PERMISSIONS.get(getattr(g, "current_role", ""), frozenset()))
+    body, status, extra_headers, mimetype = handle_mcp_post(
+        request.get_data(),
+        content_type=request.headers.get("Content-Type") or "",
+        accept=request.headers.get("Accept") or "",
+        headers=headers_dict,
+        tenant_id=tid,
+        target_org=getattr(g, "target_org", settings.TARGET_ORGANIZATION),
+        target_industry=getattr(g, "target_industry", settings.TARGET_INDUSTRY),
+        actor=getattr(g, "current_user", settings.ADMIN_USER),
+        actor_id=getattr(g, "current_user_id", None),
+        role=getattr(g, "current_role", "viewer"),
+        effective_permissions=eff_perms,
+        client_ip=client_ip,
+        request_id=getattr(g, "request_id", None),
+        quota_enforcer=_enforce_quotas,
+    )
+    return _wrap_interop_response(body, status, extra_headers, mimetype)
+
+
+@app.route("/.well-known/agent.json", methods=["GET"])
+@app.route("/.well-known/agent-card.json", methods=["GET"])
+def a2a_agent_card():
+    card = build_agent_card(_canonical_base_url())
+    resp = jsonify(card)
+    if (settings.PUBLIC_BASE_URL or "").strip():
+        resp.headers["Cache-Control"] = "public, max-age=300"
+    else:
+        resp.headers["Cache-Control"] = "no-store"
+    return resp, 200
+
+
+@app.route("/a2a", methods=["POST"])
+def a2a_endpoint():
+    tid = getattr(g, "tenant_id", DEFAULT_TENANT_ID)
+    client_ip, _ = _get_client_context()
+    eff_perms = getattr(g, "effective_permissions", ROLE_PERMISSIONS.get(getattr(g, "current_role", ""), frozenset()))
+    m2m = getattr(g, "m2m_principal", None)
+    body, status, extra_headers, mimetype = handle_a2a_post(
+        request.get_data(),
+        content_type=request.headers.get("Content-Type") or "",
+        accept=request.headers.get("Accept") or "",
+        headers=dict(request.headers.items()),
+        tenant_id=tid,
+        target_org=getattr(g, "target_org", settings.TARGET_ORGANIZATION),
+        target_industry=getattr(g, "target_industry", settings.TARGET_INDUSTRY),
+        actor=getattr(g, "current_user", settings.ADMIN_USER),
+        actor_id=getattr(g, "current_user_id", None),
+        owner_username=getattr(m2m, "owner_username", None),
+        owner_user_id=getattr(m2m, "owner_user_id", None),
+        role=getattr(g, "current_role", "viewer"),
+        effective_permissions=eff_perms,
+        client_ip=client_ip,
+        request_id=getattr(g, "request_id", None),
+        quota_enforcer=_enforce_quotas,
+    )
+    return _wrap_interop_response(body, status, extra_headers, mimetype)
+
+
 @app.route("/")
 @app.route("/console", strict_slashes=False)
 @app.route("/console/<path:route>")
@@ -1710,7 +2061,7 @@ def serve_spa(route=""):
 
 @app.errorhandler(404)
 def serve_not_found(error):
-    if request.path.startswith("/api/"):
+    if _is_guarded_api_path(request.path):
         return _error_response("not_found", "API endpoint not found", 404)
     # Render the client fallback only for browser document requests.
     path = request.path.strip("/")

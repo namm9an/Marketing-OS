@@ -16,7 +16,7 @@
     respond @metrics 403
 
     @sse {
-        path /api/v1/*/stream /api/v1/jobs/*/events
+        path /api/v1/*/stream /api/v1/jobs/*/events /mcp /a2a
     }
     reverse_proxy @sse api:10000 {
         flush_interval -1

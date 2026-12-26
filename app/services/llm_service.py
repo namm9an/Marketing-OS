@@ -82,14 +82,19 @@ _HIGH_SPEC_TOKEN_RE = re.compile(
     r"(?:"
     r"AIza[A-Za-z0-9_%-]{10,}"
     r"|AQ\.[A-Za-z0-9._%-]{12,}"
+    r"|assay_k_[A-Za-z0-9_-]{12,}"
+    r"|ya29\.[A-Za-z0-9._-]{16,}"
     r"|lsv2_(?:pt|sk)_[A-Za-z0-9_-]{10,}"
     r"|(?:pk|sk)-lf-[A-Za-z0-9_-]{10,}"
     r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
     r")"
 )
 _BOUNDED_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:"
     r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"
     r"|sk-[A-Za-z0-9_-]{10,}"
     r")"
 )
@@ -102,13 +107,13 @@ _AUTH_HEADER_RE = re.compile(
 )
 _SESSION_COOKIE_RE = re.compile(r"(?i)(\bauth_session=)[^\s;\"']+")
 _QUOTED_DQ_SECRET_RE = re.compile(
-    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*")([^"\r\n]{8,})(")"""
+    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*")([^"\r\n]{8,})(")"""
 )
 _QUOTED_SQ_SECRET_RE = re.compile(
-    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*')([^'\r\n]{8,})(')"""
+    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*')([^'\r\n]{8,})(')"""
 )
 _UNQUOTED_SECRET_RE = re.compile(
-    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*)([^\s"'&,;}{]{8,})"""
+    r"""(?i)((?<![A-Za-z0-9])["']?(?:[A-Za-z0-9_.-]*_)?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|secret|token|password|x-goog-api-key)["']?\s*[:=]\s*)([^\s"'&,;}{]{8,})"""
 )
 
 
@@ -144,6 +149,10 @@ def redact_credentials(text: Any, key: Optional[str] = None) -> str:
         settings.METRICS_AUTH_TOKEN,
         settings.ADMIN_PASSWORD,
         os.environ.get("LANGSMITH_API_KEY", ""),
+        os.environ.get("AWS_SECRET_ACCESS_KEY", ""),
+        os.environ.get("AWS_SESSION_TOKEN", ""),
+        os.environ.get("AZURE_CLIENT_SECRET", ""),
+        os.environ.get("GOOGLE_API_KEY", ""),
         *otlp_header_secrets,
         *url_passwords,
     )
@@ -203,18 +212,7 @@ class LLMService:
         """
         t_wall_start = time.perf_counter()
 
-        approved_model = settings.DEFAULT_MODEL or "gemini-3.8-flash"
-        requested_model = approved_model
-        model_name = approved_model
-
-        # Key resolution: explicit parameter -> ContextVar scope -> server settings.
-        if api_key and isinstance(api_key, str) and api_key.strip():
-            effective_key = api_key.strip()
-        else:
-            scoped_key = _LLM_API_KEY.get()
-            effective_key = scoped_key or (settings.GEMINI_API_KEY.strip() if settings.GEMINI_API_KEY else "")
-
-        if not effective_key:
+        def _return_mock_response() -> Dict[str, Any]:
             wall_ms = round((time.perf_counter() - t_wall_start) * 1000, 2)
             tr_id = current_trace_id()
             span_cm, _ = start_llm_span("mock-fallback", provider="mock")
@@ -239,7 +237,7 @@ class LLMService:
                 "text": LLMService._fallback_mock_response(user_prompt, notice=_MOCK_NOTICE),
                 "model_used": "mock-fallback", "model": "mock-fallback",
                 "requested_model": requested_model, "fallback_used": False,
-                "served_model_verified": False, "source": "mock",
+                "served_model_verified": False, "source": "mock", "provider": "mock",
                 "notice": _MOCK_NOTICE,
                 "tokens": None, "total_tokens": None, "prompt_tokens": None,
                 "completion_tokens": None, "thoughts_tokens": None,
@@ -250,6 +248,43 @@ class LLMService:
                 "request_id": request_id,
                 "trace_id": tr_id,
             }
+
+        approved_model = settings.DEFAULT_MODEL or "gemini-3.8-flash"
+        requested_model = approved_model
+        model_name = approved_model
+
+        active_backend = settings.normalized_llm_provider()
+        if active_backend != "gemini_api":
+            if not settings.is_live_llm_configured() and settings.ALLOW_MOCK_LLM:
+                return _return_mock_response()
+            from app.services.llm_providers import generate_with_cloud_provider
+
+            return generate_with_cloud_provider(
+                active_backend,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                request_id=request_id,
+                reservation_id=reservation_id,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_schema=response_schema,
+            )
+
+        # Key resolution: explicit parameter -> ContextVar scope -> server settings.
+        if api_key and isinstance(api_key, str) and api_key.strip():
+            effective_key = api_key.strip()
+        else:
+            scoped_key = _LLM_API_KEY.get()
+            effective_key = scoped_key or (settings.GEMINI_API_KEY.strip() if settings.GEMINI_API_KEY else "")
+
+        if not effective_key:
+            env = (settings.ENVIRONMENT or "development").strip().lower()
+            if env not in ("development", "dev", "test", "testing") and not settings.ALLOW_MOCK_LLM:
+                raise UpstreamProviderError(
+                    "LLM provider credentials are not configured for production execution.",
+                    status_code=502,
+                )
+            return _return_mock_response()
 
         active_res_id = reservation_id or current_quota_reservation()
         backup_model = (settings.FALLBACK_MODEL or "").strip()
@@ -332,6 +367,10 @@ class LLMService:
                                     f"Upstream Gemini API error ({resp.status_code})",
                                     status_code=503 if resp.status_code == 503 else 502,
                                 ) from None
+                            log.warning(
+                                "Gemini model %s returned transient HTTP 503 on attempt %s; backing off",
+                                model_name, attempt + 1,
+                            )
                         else:
                             data = resp.json()
                             candidate = data["candidates"][0]
@@ -400,6 +439,7 @@ class LLMService:
                                 "text": text, "model_used": model_reported or "unknown",
                                 "model": model_reported or "unknown", "requested_model": requested_model,
                                 "served_model_verified": bool(model_reported), "fallback_used": fallback_used,
+                                "provider": "gemini_api",
                                 "tokens": tot_tok, "total_tokens": tot_tok,
                                 "prompt_tokens": p_tok,
                                 "completion_tokens": c_tok,

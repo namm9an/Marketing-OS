@@ -438,15 +438,19 @@ class RateLimiter:
         client_ip: Optional[str] = None,
         now: Optional[float] = None,
         units: int = 1,
+        visitor_limit_override: Optional[int] = None,
+        ip_limit_override: Optional[int] = None,
     ) -> RateLimitResult:
         """
         Check and consume `units` visitor action credits in an atomic SQLite transaction.
         Exhaustion returns allowed=False with retry_after pointing to PT midnight reset.
-        Enforces per-identity daily quota (default 10/day) and an IP abuse ceiling
-        (settings.IP_DAILY_LIMIT, default 50/day).
+        Enforces per-identity daily quota (default 10/day, or per-client M2M limit) and
+        an IP abuse ceiling (settings.IP_DAILY_LIMIT, default 50/day, or M2M ceiling).
         """
         t = time.time() if now is None else now
         cost = max(1, int(units))
+        effective_vlimit = max(1, int(visitor_limit_override)) if visitor_limit_override is not None else self.visitor_daily_limit
+        effective_ilimit = max(1, int(ip_limit_override)) if ip_limit_override is not None else self.ip_daily_limit
         key = identity.strip() if identity else "anonymous"
         ip_key = client_ip.strip() if client_ip else None
         day_start_ts, retry_after = get_pt_day_boundaries(t)
@@ -464,8 +468,8 @@ class RateLimiter:
                     key,
                     ip_key or "",
                     str(cost),
-                    str(self.visitor_daily_limit),
-                    str(self.ip_daily_limit),
+                    str(effective_vlimit),
+                    str(effective_ilimit),
                     str(self.max_buckets if self.max_buckets is not None else -1),
                     str(t),
                     str(max(60, retry_after + 3600)),
@@ -498,7 +502,7 @@ class RateLimiter:
                 (key, day_start_ts),
             )
             v_count = cur.fetchone()["c"]
-            if v_count + cost > self.visitor_daily_limit:
+            if v_count + cost > effective_vlimit:
                 conn.execute("COMMIT")
                 return RateLimitResult(
                     allowed=False,
@@ -514,7 +518,7 @@ class RateLimiter:
                     (ip_key, day_start_ts),
                 )
                 ip_count = cur.fetchone()["c"]
-                if ip_count + cost > self.ip_daily_limit:
+                if ip_count + cost > effective_ilimit:
                     conn.execute("COMMIT")
                     return RateLimitResult(
                         allowed=False,

@@ -53,7 +53,7 @@ from app.core.social_schemas import (
     VoiceRulesSchema,
 )
 from app.core.telemetry import aggregate_metrics, persistence_metrics, provider_metrics
-from app.db.checkpointer import checkpoint_exists, get_checkpointer, scoped_thread_id
+from app.db.checkpointer import checkpoint_exists, get_checkpointer, scoped_thread_id, sqlite_checkpoint_scope
 from app.db.database import get_connection, safe_rollback, save_decision_conn, search_knowledge_units
 from app.graph.brief_pack import build_cross_agent_brief_pack
 from app.memory import store
@@ -1497,7 +1497,7 @@ def run_social_content(
         save_standing_rules=save_standing_rules,
         _defer_persist=_defer_persist,
     )
-    with llm_api_key_scope(api_key):
+    with llm_api_key_scope(api_key), sqlite_checkpoint_scope():
         raw_out = _SOCIAL_CONTENT_GRAPH.invoke(initial, config=config)
     return _finalize_invoke_output(raw_out)
 
@@ -1593,6 +1593,6 @@ def resume_social_content(
         "reviewer_user_id": eff_reviewer_uid,
         "max_extra_revisions": int(max_extra_revisions),
     }
-    with llm_api_key_scope(api_key):
+    with llm_api_key_scope(api_key), sqlite_checkpoint_scope():
         raw_out = _SOCIAL_CONTENT_GRAPH.invoke(Command(resume=resume_payload), config=config)
     return _finalize_invoke_output(raw_out)

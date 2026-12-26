@@ -3,6 +3,7 @@ App Configuration & Environment Settings
 """
 
 import ipaddress
+import socket
 from pathlib import Path
 from typing import List, Optional, Union
 from urllib.parse import urlparse
@@ -40,16 +41,46 @@ class Settings(BaseSettings):
     )
 
     # LLM Settings
+    LLM_PROVIDER: str = Field(
+        default="gemini_api",
+        description="Active LLM backend: gemini_api | vertex_ai | aws_bedrock | azure_foundry",
+    )
     GEMINI_API_KEY: str = Field(default="", description="API key for Gemini models")
     ALLOW_MOCK_LLM: bool = Field(
         default=False,
-        description="Explicit opt-in to permit empty GEMINI_API_KEY outside development/test",
+        description="Explicit opt-in to permit empty provider credentials outside development/test",
     )
     DEFAULT_MODEL: str = Field(default="gemini-3.8-flash", description="Default LLM model identifier")
     FALLBACK_MODEL: str = Field(
         default="gemini-3.5-flash-lite",
         description="Backup model used when the default model is overloaded (503), retired (404) or unreachable; empty disables",
     )
+    # Multi-Cloud LLM Provider Settings (ADC / IAM IRSA / Entra Managed Identity — zero static keys in cloud)
+    VERTEX_PROJECT_ID: str = Field(default="", description="GCP project ID for Vertex AI ADC / Workload Identity")
+    VERTEX_LOCATION: str = Field(default="us-central1", description="GCP region for Vertex AI")
+    AWS_REGION: str = Field(default="", description="AWS region for Amazon Bedrock Runtime")
+    BEDROCK_MODEL_ID: str = Field(default="", description="Amazon Bedrock model or inference profile ID")
+    AZURE_FOUNDRY_ENDPOINT: str = Field(
+        default="",
+        description="HTTPS endpoint URL for Azure AI Foundry Model Inference",
+    )
+    AZURE_FOUNDRY_DEPLOYMENT: str = Field(default="", description="Azure AI Foundry deployment or model name")
+    AZURE_FOUNDRY_API_VERSION: str = Field(
+        default="2024-05-01-preview",
+        description="Azure AI Foundry chat completions API version",
+    )
+    AZURE_FOUNDRY_TOKEN_SCOPE: str = Field(
+        default="https://cognitiveservices.azure.com/.default",
+        description="Entra ID OAuth2 resource scope for Azure AI Foundry Managed Identity tokens",
+    )
+    # Machine-to-Machine (M2M) Authentication & JWKS OIDC JWT Verification
+    M2M_JWKS_URL: str = Field(default="", description="Trusted HTTPS JWKS URL for external OIDC JWT verification")
+    M2M_JWT_ISSUER: str = Field(default="", description="Required JWT iss claim for external M2M JWTs")
+    M2M_JWT_AUDIENCE: str = Field(default="", description="Required JWT aud claim for external M2M JWTs")
+    M2M_JWT_CLOCK_SKEW_SECONDS: int = Field(default=30, ge=0, le=60, description="Allowed JWT clock skew in seconds")
+    M2M_JWKS_CACHE_TTL_SECONDS: int = Field(default=300, ge=10, le=3600, description="JWKS key cache TTL in seconds")
+    M2M_DEFAULT_DAILY_LIMIT: int = Field(default=100, ge=1, le=100000, description="Default daily AI action limit per M2M client")
+    M2M_DEFAULT_BURST_LIMIT: int = Field(default=60, ge=1, le=10000, description="Default per-minute burst limit per M2M client")
     GEMINI_DAILY_LIMIT: int = Field(default=200, description="Daily limit for Gemini API calls")
     RETRIEVAL_EXPAND_TAXONOMY: bool = Field(
         default=True, description="Enable the benchmarked taxonomy expansion in product retrieval",
@@ -94,6 +125,10 @@ class Settings(BaseSettings):
             "http://127.0.0.1:5173",
         ],
         description="Allowed CORS frontend origins",
+    )
+    PUBLIC_BASE_URL: str = Field(
+        default="",
+        description="Canonical public HTTPS base URL for AgentCard and OpenAPI server metadata",
     )
     TRUST_FORWARDED_FOR: bool = Field(
         default=False,
@@ -187,9 +222,100 @@ class Settings(BaseSettings):
         description="Async job execution mode: auto | thread | redis",
     )
 
+    @staticmethod
+    def _parse_literal_or_alt_ip(host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        try:
+            addr = ipaddress.ip_address(host)
+            if addr.version == 6 and addr.ipv4_mapped is not None:
+                return addr.ipv4_mapped
+            return addr
+        except ValueError:
+            pass
+        # Catch alternate IPv4 encodings (short 127.1, decimal 2130706433, hex 0x7f000001).
+        try:
+            packed = socket.inet_aton(host)
+            return ipaddress.IPv4Address(packed)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _validate_external_https_url(url: str, *, field_name: str, strict_prod: bool) -> None:
+        cleaned = (url or "").strip()
+        if not cleaned:
+            return
+        if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+            raise ValueError(f"{field_name} must not contain whitespace or control characters.")
+        parsed = urlparse(cleaned)
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError(f"{field_name} must not embed credentials.")
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host:
+            raise ValueError(f"{field_name} must include a valid hostname.")
+        if host in ("metadata.google.internal", "metadata.goog", "instance-data"):
+            raise ValueError(f"{field_name} cannot target cloud metadata host {host!r}.")
+        addr = Settings._parse_literal_or_alt_ip(host)
+        if addr is not None:
+            if addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified:
+                raise ValueError(f"{field_name} cannot target link-local or reserved address {host!r}.")
+            if strict_prod and (addr.is_private or addr.is_loopback):
+                raise ValueError(f"{field_name} cannot target private or loopback address {host!r} in production.")
+        if strict_prod:
+            if parsed.scheme != "https":
+                raise ValueError(f"{field_name} must use https:// outside development/test.")
+            if host == "localhost" or host.endswith(".localhost"):
+                raise ValueError(f"{field_name} cannot target loopback host {host!r} in production.")
+        else:
+            if parsed.scheme not in ("http", "https"):
+                raise ValueError(f"{field_name} must use http:// or https://.")
+
+    def normalized_llm_provider(self) -> str:
+        provider = (self.LLM_PROVIDER or "gemini_api").strip().lower()
+        if provider not in ("gemini_api", "vertex_ai", "aws_bedrock", "azure_foundry"):
+            raise ValueError(
+                f"Unsupported LLM_PROVIDER {self.LLM_PROVIDER!r}; "
+                "must be one of: gemini_api, vertex_ai, aws_bedrock, azure_foundry."
+            )
+        return provider
+
+    def is_live_llm_configured(self) -> bool:
+        provider = self.normalized_llm_provider()
+        if provider == "gemini_api":
+            return bool((self.GEMINI_API_KEY or "").strip())
+        if provider == "vertex_ai":
+            return bool((self.VERTEX_PROJECT_ID or "").strip() and (self.VERTEX_LOCATION or "").strip())
+        if provider == "aws_bedrock":
+            return bool((self.AWS_REGION or "").strip() and (self.BEDROCK_MODEL_ID or "").strip())
+        if provider == "azure_foundry":
+            return bool(
+                (self.AZURE_FOUNDRY_ENDPOINT or "").strip()
+                and (self.AZURE_FOUNDRY_DEPLOYMENT or "").strip()
+            )
+        return False
+
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":
         env = (self.ENVIRONMENT or "development").strip().lower()
+        is_prod = env not in ("development", "dev", "test", "testing")
+        provider = self.normalized_llm_provider()
+        self.LLM_PROVIDER = provider
+        if (self.AZURE_FOUNDRY_ENDPOINT or "").strip():
+            self._validate_external_https_url(
+                self.AZURE_FOUNDRY_ENDPOINT,
+                field_name="AZURE_FOUNDRY_ENDPOINT",
+                strict_prod=is_prod,
+            )
+        if (self.M2M_JWKS_URL or "").strip():
+            self._validate_external_https_url(
+                self.M2M_JWKS_URL,
+                field_name="M2M_JWKS_URL",
+                strict_prod=is_prod,
+            )
+        if (self.PUBLIC_BASE_URL or "").strip():
+            self._validate_external_https_url(
+                self.PUBLIC_BASE_URL,
+                field_name="PUBLIC_BASE_URL",
+                strict_prod=is_prod,
+            )
         if self.TRUST_FORWARDED_FOR:
             raw_proxies = self.TRUSTED_PROXIES
             if isinstance(raw_proxies, str):
@@ -212,7 +338,7 @@ class Settings(BaseSettings):
                         f"Invalid value: {proxy!r}."
                     ) from exc
             self.TRUSTED_PROXIES = proxies
-        if env not in ("development", "dev", "test", "testing"):
+        if is_prod:
             if self.ADMIN_PASSWORD == "marketing2026":
                 raise ValueError(
                     f"Insecure default ADMIN_PASSWORD is prohibited outside development ('{self.ENVIRONMENT}'). "
@@ -223,10 +349,16 @@ class Settings(BaseSettings):
                     f"SESSION_COOKIE_SECURE must be True outside development/test ('{self.ENVIRONMENT}'). "
                     "Insecure session cookies are prohibited in production/staging environments."
                 )
-            if not (self.GEMINI_API_KEY or "").strip() and not self.ALLOW_MOCK_LLM:
+            if not self.is_live_llm_configured() and not self.ALLOW_MOCK_LLM:
+                if provider == "gemini_api":
+                    raise ValueError(
+                        f"GEMINI_API_KEY is required outside development/test ('{self.ENVIRONMENT}'). "
+                        "Configure GEMINI_API_KEY or explicitly set ALLOW_MOCK_LLM=true."
+                    )
                 raise ValueError(
-                    f"GEMINI_API_KEY is required outside development/test ('{self.ENVIRONMENT}'). "
-                    "Configure GEMINI_API_KEY or explicitly set ALLOW_MOCK_LLM=true."
+                    f"LLM_PROVIDER={provider!r} is missing required cloud identity/endpoint configuration "
+                    f"outside development/test ('{self.ENVIRONMENT}'). "
+                    "Configure provider settings or explicitly set ALLOW_MOCK_LLM=true."
                 )
             origins = self.get_allowed_origins()
             if not origins:

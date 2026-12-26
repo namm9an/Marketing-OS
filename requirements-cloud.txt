@@ -1,0 +1,6 @@
+# Optional multi-cloud LLM SDKs for GCP Vertex AI, AWS Bedrock, and Azure AI Foundry.
+# Keep out of base Oracle VPS runtime images; install selectively when deploying on each cloud:
+#   pip install -r requirements.txt -r requirements-cloud.txt
+google-genai>=1.10.0
+boto3>=1.37.0
+azure-identity>=1.21.0

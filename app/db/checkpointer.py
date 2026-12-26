@@ -9,6 +9,8 @@ Phase 5 can swap directly to `PostgresSaver`.
 from __future__ import annotations
 
 import atexit
+import contextlib
+import os
 import random
 import threading
 from collections.abc import AsyncIterator, Iterator, Sequence
@@ -27,6 +29,7 @@ from langgraph.checkpoint.base import (
     writes_sort_key,
 )
 
+from app.core.config import settings
 from app.db.backend import is_postgres, normalize_pg_url
 from app.db.database import get_connection, init_db, retry_on_locked, safe_rollback
 
@@ -62,6 +65,69 @@ def checkpoint_exists(tenant_id: str, thread_id: str) -> bool:
 
 class SqliteSaver(BaseCheckpointSaver[str]):
     """Durable SQLite checkpointer supporting LangGraph `interrupt()` and `Command(resume=...)`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._scope_lock = threading.RLock()
+        self._scoped: dict[str, list[Any]] = {}
+
+    @contextlib.contextmanager
+    def _connection(self, *, write: bool = False) -> Iterator[Any]:
+        path_key = os.path.abspath(str(settings.DB_PATH))
+        with self._scope_lock:
+            entry = self._scoped.get(path_key)
+            if entry is not None:
+                yield entry[0]
+                return
+        conn = get_connection(isolation_level=None if write else "")
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def _batch_scope(self) -> Iterator[None]:
+        if is_postgres():
+            yield
+            return
+        init_db()
+        path_key = os.path.abspath(str(settings.DB_PATH))
+        with self._scope_lock:
+            entry = self._scoped.get(path_key)
+            if entry is not None:
+                entry[1] += 1
+            else:
+                conn = get_connection(isolation_level=None, check_same_thread=False)
+                self._scoped[path_key] = [conn, 1]
+        try:
+            yield
+        finally:
+            conn_to_close = None
+            with self._scope_lock:
+                entry = self._scoped.get(path_key)
+                if entry is not None:
+                    entry[1] -= 1
+                    if entry[1] <= 0:
+                        self._scoped.pop(path_key, None)
+                        conn_to_close = entry[0]
+            if conn_to_close is not None:
+                try:
+                    safe_rollback(conn_to_close)
+                finally:
+                    conn_to_close.close()
+
+    def _close_scoped(self) -> None:
+        with self._scope_lock:
+            conns = [entry[0] for entry in self._scoped.values()]
+            self._scoped.clear()
+        for conn in conns:
+            try:
+                safe_rollback(conn)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _load_blobs(
         self,
@@ -124,8 +190,7 @@ class SqliteSaver(BaseCheckpointSaver[str]):
         thread_id = config["configurable"]["thread_id"]
         checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
         checkpoint_id = get_checkpoint_id(config)
-        conn = get_connection()
-        try:
+        with self._connection(write=False) as conn:
             if checkpoint_id:
                 row = conn.execute(
                     "SELECT checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata "
@@ -177,8 +242,6 @@ class SqliteSaver(BaseCheckpointSaver[str]):
                     else None
                 ),
             )
-        finally:
-            conn.close()
 
     def list(
         self,
@@ -259,31 +322,29 @@ class SqliteSaver(BaseCheckpointSaver[str]):
         cp_type, cp_bytes = self.serde.dumps_typed(c)
         meta_blob = self._dump_metadata(config, metadata)
 
-        conn = get_connection(isolation_level=None)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            for channel, version in new_versions.items():
-                if channel in values:
-                    val_type, val_bytes = self.serde.dumps_typed(values[channel])
-                else:
-                    val_type, val_bytes = "empty", b""
+        with self._connection(write=True) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                for channel, version in new_versions.items():
+                    if channel in values:
+                        val_type, val_bytes = self.serde.dumps_typed(values[channel])
+                    else:
+                        val_type, val_bytes = "empty", b""
+                    conn.execute(
+                        "INSERT OR REPLACE INTO lg_checkpoint_blobs "
+                        "(thread_id, checkpoint_ns, channel, version, type, value) VALUES (?, ?, ?, ?, ?, ?)",
+                        (thread_id, checkpoint_ns, channel, str(version), val_type, val_bytes),
+                    )
                 conn.execute(
-                    "INSERT OR REPLACE INTO lg_checkpoint_blobs "
-                    "(thread_id, checkpoint_ns, channel, version, type, value) VALUES (?, ?, ?, ?, ?, ?)",
-                    (thread_id, checkpoint_ns, channel, str(version), val_type, val_bytes),
+                    "INSERT OR REPLACE INTO lg_checkpoints "
+                    "(thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (thread_id, checkpoint_ns, checkpoint["id"], parent_id, cp_type, cp_bytes, meta_blob),
                 )
-            conn.execute(
-                "INSERT OR REPLACE INTO lg_checkpoints "
-                "(thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id, type, checkpoint, metadata) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (thread_id, checkpoint_ns, checkpoint["id"], parent_id, cp_type, cp_bytes, meta_blob),
-            )
-            conn.execute("COMMIT")
-        except Exception:
-            safe_rollback(conn)
-            raise
-        finally:
-            conn.close()
+                conn.execute("COMMIT")
+            except Exception:
+                safe_rollback(conn)
+                raise
         return {
             "configurable": {
                 "thread_id": thread_id,
@@ -304,41 +365,37 @@ class SqliteSaver(BaseCheckpointSaver[str]):
         thread_id = config["configurable"]["thread_id"]
         checkpoint_ns = config["configurable"].get("checkpoint_ns", "")
         checkpoint_id = config["configurable"]["checkpoint_id"]
-        conn = get_connection(isolation_level=None)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            for idx, (channel, value) in enumerate(writes):
-                write_idx = WRITES_IDX_MAP.get(channel, idx)
-                val_type, val_bytes = self.serde.dumps_typed(value)
-                verb = "INSERT OR IGNORE" if write_idx >= 0 else "INSERT OR REPLACE"
-                conn.execute(
-                    f"{verb} INTO lg_checkpoint_writes "
-                    "(thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value, task_path) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (thread_id, checkpoint_ns, checkpoint_id, task_id, write_idx, channel, val_type, val_bytes, task_path or ""),
-                )
-            conn.execute("COMMIT")
-        except Exception:
-            safe_rollback(conn)
-            raise
-        finally:
-            conn.close()
+        with self._connection(write=True) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                for idx, (channel, value) in enumerate(writes):
+                    write_idx = WRITES_IDX_MAP.get(channel, idx)
+                    val_type, val_bytes = self.serde.dumps_typed(value)
+                    verb = "INSERT OR IGNORE" if write_idx >= 0 else "INSERT OR REPLACE"
+                    conn.execute(
+                        f"{verb} INTO lg_checkpoint_writes "
+                        "(thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value, task_path) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (thread_id, checkpoint_ns, checkpoint_id, task_id, write_idx, channel, val_type, val_bytes, task_path or ""),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                safe_rollback(conn)
+                raise
 
     @retry_on_locked()
     def delete_thread(self, thread_id: str) -> None:
         init_db()
-        conn = get_connection(isolation_level=None)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM lg_checkpoints WHERE thread_id = ?", (thread_id,))
-            conn.execute("DELETE FROM lg_checkpoint_blobs WHERE thread_id = ?", (thread_id,))
-            conn.execute("DELETE FROM lg_checkpoint_writes WHERE thread_id = ?", (thread_id,))
-            conn.execute("COMMIT")
-        except Exception:
-            safe_rollback(conn)
-            raise
-        finally:
-            conn.close()
+        with self._connection(write=True) as conn:
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM lg_checkpoints WHERE thread_id = ?", (thread_id,))
+                conn.execute("DELETE FROM lg_checkpoint_blobs WHERE thread_id = ?", (thread_id,))
+                conn.execute("DELETE FROM lg_checkpoint_writes WHERE thread_id = ?", (thread_id,))
+                conn.execute("COMMIT")
+            except Exception:
+                safe_rollback(conn)
+                raise
 
     async def aget_tuple(self, config: RunnableConfig) -> Optional[CheckpointTuple]:
         return self.get_tuple(config)
@@ -443,8 +500,9 @@ def ensure_checkpointer_setup() -> None:
 
 
 def reset_checkpointer_state() -> None:
-    """Close and reset cached PostgresSaver connection pool for test hermeticity."""
+    """Close and reset cached PostgresSaver connection pool and scoped SQLite handles."""
     global _PG_SAVER, _PG_POOL, _PG_URL
+    _SQLITE_SAVER._close_scoped()
     with _PG_LOCK:
         pool = _PG_POOL
         _PG_SAVER = None
@@ -455,6 +513,11 @@ def reset_checkpointer_state() -> None:
             pool.close()
         except Exception:
             pass
+
+
+def sqlite_checkpoint_scope():
+    """Reuse a single serialized SQLite connection across one graph invocation, closing deterministically."""
+    return _SQLITE_SAVER._batch_scope()
 
 
 class DynamicCheckpointer(BaseCheckpointSaver[str]):

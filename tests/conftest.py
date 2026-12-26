@@ -101,6 +101,11 @@ def isolate_test_environment(monkeypatch, tmp_path, _seeded_db_template):
     monkeypatch.setattr(settings, "DEFAULT_MODEL", "gemini-3.8-flash")
     monkeypatch.setattr(settings, "FALLBACK_MODEL", "gemini-3.5-flash-lite")
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "gemini_api")
+    monkeypatch.setattr(settings, "VERTEX_PROJECT_ID", "")
+    monkeypatch.setattr(settings, "AWS_REGION", "")
+    monkeypatch.setattr(settings, "AZURE_FOUNDRY_ENDPOINT", "")
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "")
     monkeypatch.setattr(settings, "LANGFUSE_PUBLIC_KEY", "")
     monkeypatch.setattr(settings, "LANGFUSE_SECRET_KEY", "")
     rate_limiter._visitor_daily_limit = None

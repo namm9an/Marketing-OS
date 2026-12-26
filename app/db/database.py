@@ -2,6 +2,7 @@
 SQLite Database Layer & Persistence Service
 """
 
+import os
 import re
 import sqlite3
 import json
@@ -455,19 +456,83 @@ CREATE TABLE IF NOT EXISTS edges (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_edges_ns ON edges(namespace);
+
+CREATE TABLE IF NOT EXISTS m2m_api_keys (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default' REFERENCES tenants(id) ON DELETE RESTRICT,
+    name TEXT NOT NULL,
+    key_prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK (role IN ('viewer', 'operator', 'cmo_reviewer', 'admin')),
+    scopes_json TEXT NOT NULL DEFAULT '["read"]',
+    daily_limit INTEGER NOT NULL DEFAULT 100 CHECK (daily_limit >= 1),
+    burst_limit INTEGER NOT NULL DEFAULT 60 CHECK (burst_limit >= 1),
+    created_by TEXT,
+    created_by_user_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at REAL,
+    revoked_at REAL,
+    last_used_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_m2m_keys_tenant ON m2m_api_keys(tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS a2a_tasks (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL DEFAULT 'default' REFERENCES tenants(id) ON DELETE RESTRICT,
+    context_id TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('submitted', 'working', 'input-required', 'completed', 'canceled', 'failed')),
+    created_by TEXT,
+    created_by_user_id TEXT,
+    checkpoint_thread_id TEXT,
+    decision_id TEXT,
+    status_message_json TEXT,
+    artifacts_json TEXT NOT NULL DEFAULT '[]',
+    history_json TEXT NOT NULL DEFAULT '[]',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_a2a_tasks_tenant_created ON a2a_tasks(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_a2a_tasks_tenant_state ON a2a_tasks(tenant_id, state);
 """
 
-def get_connection(timeout: float = 10.0, isolation_level: Optional[str] = ""):
+_INIT_LOCK = threading.RLock()
+_INITIALIZED = False
+_INITIALIZED_PATH: Optional[str] = None
+_INITIALIZED_RAW_PATH: Optional[str] = None
+_WAL_ENABLED_PATHS: set[str] = set()
+
+
+def get_connection(
+    timeout: float = 10.0,
+    isolation_level: Optional[str] = "",
+    *,
+    check_same_thread: bool = True,
+):
     if is_postgres():
         return get_pg_connection(timeout=timeout)
-    settings.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    db_path = settings.DB_PATH
+    path_key = os.path.abspath(str(db_path))
+    existed = db_path.is_file()
+    if not existed:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
     busy_ms = max(100, min(int(float(timeout) * 1000), 60000))
-    conn = sqlite3.connect(str(settings.DB_PATH), timeout=max(0.1, float(timeout)), isolation_level=isolation_level)
+    conn = sqlite3.connect(
+        str(db_path),
+        timeout=max(0.1, float(timeout)),
+        isolation_level=isolation_level,
+        check_same_thread=check_same_thread,
+    )
     try:
         conn.row_factory = sqlite3.Row
         conn.create_function("is_grounded_source", 2, is_grounded_source, deterministic=True)
-        conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute(f"PRAGMA busy_timeout = {busy_ms};")
+        if not existed or path_key not in _WAL_ENABLED_PATHS:
+            mode = conn.execute("PRAGMA journal_mode = WAL;").fetchone()
+            if mode and str(mode[0]).lower() == "wal":
+                with _INIT_LOCK:
+                    _WAL_ENABLED_PATHS.add(path_key)
         conn.execute("PRAGMA synchronous = NORMAL;")
         return conn
     except Exception:
@@ -483,17 +548,15 @@ def safe_rollback(conn: Any) -> None:
         except DB_ERRORS:
             log.warning("Rollback failed during database recovery", exc_info=True)
 
-_INIT_LOCK = threading.RLock()
-_INITIALIZED = False
-_INITIALIZED_PATH: Optional[str] = None
-
 
 def reset_db_state():
     """Clear initialization singletons and close pooled backend handles for test hermeticity."""
-    global _INITIALIZED, _INITIALIZED_PATH
+    global _INITIALIZED, _INITIALIZED_PATH, _INITIALIZED_RAW_PATH
     with _INIT_LOCK:
         _INITIALIZED = False
         _INITIALIZED_PATH = None
+        _INITIALIZED_RAW_PATH = None
+        _WAL_ENABLED_PATHS.clear()
     from app.db.backend import close_pg_pools
     from app.db.redis_client import reset_redis_client
     close_pg_pools()
@@ -573,7 +636,7 @@ def _init_postgres_db() -> None:
 
 @retry_on_locked()
 def init_db(force: bool = False):
-    global _INITIALIZED, _INITIALIZED_PATH
+    global _INITIALIZED, _INITIALIZED_PATH, _INITIALIZED_RAW_PATH
     if is_postgres():
         target_key = f"pg:{settings.DATABASE_URL.strip()}"
         with _INIT_LOCK:
@@ -582,12 +645,17 @@ def init_db(force: bool = False):
             _init_postgres_db()
             _INITIALIZED = True
             _INITIALIZED_PATH = target_key
+            _INITIALIZED_RAW_PATH = None
             log.info("[PostgreSQL DB] Schema migrated to head and initialized")
         return
 
+    raw_path = str(settings.DB_PATH)
+    if _INITIALIZED and _INITIALIZED_RAW_PATH == raw_path and not force:
+        return
     target_path = str(settings.DB_PATH.resolve())
     with _INIT_LOCK:
         if _INITIALIZED and _INITIALIZED_PATH == target_path and not force:
+            _INITIALIZED_RAW_PATH = raw_path
             return
         conn = get_connection()
         try:
@@ -709,6 +777,7 @@ def init_db(force: bool = False):
                 )
             _INITIALIZED = True
             _INITIALIZED_PATH = target_path
+            _INITIALIZED_RAW_PATH = raw_path
             log.info(f"[SQLite DB] Initialized at {settings.DB_PATH}")
         finally:
             conn.close()
@@ -1077,6 +1146,8 @@ def _review_decision_db(
     reason: str,
     reviewer_user_id: Optional[str],
     eff_tenant: str,
+    owner_username: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
 ) -> bool:
     from app.core.exceptions import MakerCheckerError
     from app.core.primitives import new_id, now_iso
@@ -1093,15 +1164,15 @@ def _review_decision_db(
         if row is None:
             conn.execute("COMMIT")
             return False
+        candidate_uids = {u.strip() for u in (reviewer_user_id, owner_user_id) if isinstance(u, str) and u.strip()}
+        candidate_names = {n.strip().lower() for n in (reviewed_by, owner_username) if isinstance(n, str) and n.strip()}
         same_uid = bool(
-            reviewer_user_id
-            and row["created_by_user_id"]
-            and reviewer_user_id == row["created_by_user_id"]
+            row["created_by_user_id"]
+            and str(row["created_by_user_id"]).strip() in candidate_uids
         )
         same_username = bool(
-            reviewed_by
-            and row["created_by"]
-            and reviewed_by.strip().lower() == row["created_by"].strip().lower()
+            row["created_by"]
+            and str(row["created_by"]).strip().lower() in candidate_names
         )
         if same_uid or same_username:
             conn.execute("COMMIT")
@@ -1140,6 +1211,8 @@ def review_decision(
     reason: str = "",
     *,
     reviewer_user_id: Optional[str] = None,
+    owner_username: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
     tenant_id: Optional[str] = None,
 ) -> bool:
     """Append an operator review; enforce maker-checker separation and tenant isolation."""
@@ -1150,7 +1223,16 @@ def review_decision(
         raise ValueError("review status must be approved or rejected")
     eff_tenant = tenant_id or get_current_tenant_id()
     try:
-        return _review_decision_db(decision_id, status, reviewed_by, reason, reviewer_user_id, eff_tenant)
+        return _review_decision_db(
+            decision_id,
+            status,
+            reviewed_by,
+            reason,
+            reviewer_user_id,
+            eff_tenant,
+            owner_username=owner_username,
+            owner_user_id=owner_user_id,
+        )
     except DB_ERRORS as exc:
         log.exception("Decision review persistence failed")
         raise PersistenceError("Could not persist decision review") from exc

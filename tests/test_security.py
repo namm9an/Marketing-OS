@@ -70,6 +70,11 @@ API_CONTRACTS = {
     ("/api/v1/agents/social/content", "POST"),
     ("/api/v1/agents/social/content/stream", "POST"),
     ("/api/v1/content/<thread_id>/resume", "POST"),
+    ("/api/v1/openapi.json", "GET"),
+    ("/api/v1/docs", "GET"),
+    ("/api/v1/m2m/keys", "GET"),
+    ("/api/v1/m2m/keys", "POST"),
+    ("/api/v1/m2m/keys/<key_id>", "DELETE"),
 }
 
 
@@ -141,7 +146,17 @@ def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client,
         assert client.post('/api/login', json={
             'username': 'resume_reviewer', 'password': 'ResumeRevPass!2026',
         }).status_code == 200
-    url = path.replace('<decision_id>', decision).replace('<thread_id>', chat).replace('<job_id>', job_id)
+    key_id = 'x'
+    if '<key_id>' in path:
+        created_key = client.post('/api/v1/m2m/keys', json={'name': 'contract-key', 'role': 'operator', 'scopes': ['read']})
+        assert created_key.status_code == 200
+        key_id = created_key.get_json()['key']['id']
+    url = (
+        path.replace('<decision_id>', decision)
+        .replace('<thread_id>', chat)
+        .replace('<job_id>', job_id)
+        .replace('<key_id>', key_id)
+    )
     payloads = {
         '/api/login': {'username': settings.ADMIN_USER, 'password': settings.ADMIN_PASSWORD},
         '/api/run': {'goal': 'Plan a B200 launch', 'agent_type': 'pr'},
@@ -166,11 +181,15 @@ def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client,
             'quality_mode': 'fast',
         },
         '/api/v1/content/<thread_id>/resume': {'approved': True, 'feedback': 'Approved in contract test'},
+        '/api/v1/m2m/keys': {'name': 'contract-create-key', 'role': 'operator', 'scopes': ['read', 'execute_ai']},
     }
     response = client.open(url, method=method, json=payloads.get(path, {}) if method == 'POST' else None)
     assert response.status_code == 200, (path, response.get_data(as_text=True))
     if path == '/api/export/markdown':
         assert response.mimetype == 'text/markdown'
+    elif path == '/api/v1/docs':
+        assert response.mimetype == 'text/html'
+        assert '/api/v1/openapi.json' in response.get_data(as_text=True)
     elif path in ('/api/v1/jobs/<job_id>/events', '/api/v1/agents/social/content/stream'):
         assert response.mimetype == 'text/event-stream'
         assert 'event: completed' in response.get_data(as_text=True)
@@ -184,7 +203,7 @@ def test_every_api_has_a_healthy_contract_and_safe_cache_policy(security_client,
 
 @pytest.mark.parametrize('path,method', sorted(API_CONTRACTS - {(p, m) for p, m in API_CONTRACTS if p in PUBLIC}))
 def test_every_protected_route_rejects_anonymous_requests(security_client, path, method):
-    url = path.replace('<decision_id>', 'x').replace('<thread_id>', 'x').replace('<job_id>', 'x')
+    url = path.replace('<decision_id>', 'x').replace('<thread_id>', 'x').replace('<job_id>', 'x').replace('<key_id>', 'x')
     response = security_client.open(url, method=method, json={} if method == 'POST' else None)
     assert response.status_code == 401
 

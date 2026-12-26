@@ -6,8 +6,8 @@ tiered memories (L0-L2), multi-turn chat turns, specialist agent outputs,
 triage bridge synthesis, and executive digests.
 """
 
-from typing import Any, Dict, List, Optional, Literal
-from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
+from typing import Any, Dict, List, Optional, Literal, Union
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr, field_validator
 
 
 class SchemaBase(BaseModel):
@@ -451,3 +451,18 @@ class V1DigestRequestSchema(StrictRequestSchema):
 class V1DecisionReviewRequestSchema(StrictRequestSchema):
     status: Literal["approved", "rejected"]
     reason: StrictStr = Field(default="", max_length=4000)
+
+
+class V1M2MKeyCreateRequestSchema(StrictRequestSchema):
+    """Strict request contract for POST /api/v1/m2m/keys."""
+
+    name: StrictStr = Field(..., min_length=1, max_length=120)
+    role: Literal["viewer", "operator", "cmo_reviewer", "admin"] = "operator"
+    scopes: List[Literal["read", "execute_ai", "review_decision", "manage_users"]] = Field(
+        default_factory=lambda: ["read", "execute_ai"],
+        min_length=1,
+        max_length=4,
+    )
+    daily_limit: Optional[StrictInt] = Field(default=None, ge=1, le=100000)
+    burst_limit: Optional[StrictInt] = Field(default=None, ge=1, le=10000)
+    expires_in_seconds: Optional[Union[StrictInt, StrictFloat]] = Field(default=None, gt=0, le=315360000)

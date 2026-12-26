@@ -141,18 +141,14 @@ def resolve_execution_scope(
 
     eff_org = target_org
     eff_industry = target_industry
-    if not eff_org or not eff_industry:
-        if same_ctx and ctx is not None:
-            eff_org = eff_org or ctx.tenant_name
-            eff_industry = eff_industry or ctx.tenant_industry
-        elif eff_tenant != DEFAULT_TENANT_ID:
-            try:
-                t_row = get_tenant(eff_tenant)
-            except PersistenceError:
-                t_row = None
-            if t_row:
-                eff_org = eff_org or t_row["name"]
-                eff_industry = eff_industry or t_row["industry"]
+    if same_ctx and ctx is not None:
+        eff_org = eff_org or ctx.tenant_name
+        eff_industry = eff_industry or ctx.tenant_industry
+    if (not eff_org or not eff_industry) and eff_tenant != DEFAULT_TENANT_ID:
+        t_row = get_tenant(eff_tenant)
+        if t_row:
+            eff_org = eff_org or t_row["name"]
+            eff_industry = eff_industry or t_row["industry"]
     eff_org = eff_org or settings.TARGET_ORGANIZATION
     eff_industry = eff_industry or settings.TARGET_INDUSTRY
 
