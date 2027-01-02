@@ -3,7 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { login } from './helpers';
 
 test.use({ reducedMotion: 'reduce' });
-const specialists = ['Branding', 'PR & Policy', 'Social Community', 'Product Marketing', 'Field Events'];
+const allLanes = ['Branding', 'PR & Policy', 'Product', 'Social', 'Field Events', 'Triage'];
 
 test('mobile console preserves usable goal, chat and navigation without horizontal overflow', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -30,63 +30,39 @@ test('mobile console preserves usable goal, chat and navigation without horizont
   }
 });
 
-test('reduced motion uses native scrolling and leaves every specialist readable', async ({ page }, testInfo) => {
+test('reduced motion landing keeps results and footer readable without horizontal overflow', async ({ page }, testInfo) => {
   await page.goto('/');
-  await expect(page.locator('.connected-orbit-shell')).toHaveCount(0);
-  const picker = page.getByRole('group', { name: 'Choose a specialist', exact: true });
-  for (const name of specialists) {
-    const choice = picker.getByRole('button', { name, exact: true });
-    await choice.focus();
-    await page.keyboard.press('Enter');
-    const dossier = page.getByRole('dialog', { name, exact: true });
-    await expect(dossier).toBeInViewport();
-    await expect(dossier.getByRole('article', { name: `${name} example`, exact: true })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(choice).toBeFocused();
-  }
+  const results = page.locator('#results-stage');
+  await results.scrollIntoViewIfNeeded();
+  await expect(results.getByRole('tab', { name: 'Branding', exact: true })).toBeVisible();
+  await expect(results.getByText('01 · Branding')).toBeVisible();
+  await expect(page.locator('footer').getByRole('link', { name: 'Open console' })).toBeVisible();
+  await expect(page.locator('footer').getByText('ASSAY')).toBeAttached();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1366);
-  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await page.screenshot({ path: testInfo.outputPath('showcase-reduced-motion.png'), fullPage: true });
 });
 
-test('mobile showcase keeps all specialists reachable with native document flow', async ({ page }, testInfo) => {
+test('mobile landing opens manual agent picker, renders Product result, and avoids horizontal overflow', async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
-  await expect(page.locator('.connected-orbit-shell')).toHaveCount(0);
-  const picker = page.getByRole('group', { name: 'Choose a specialist', exact: true });
-  for (const name of specialists) {
-    const choice = picker.getByRole('button', { name, exact: true });
-    await choice.click();
-    const dossier = page.getByRole('dialog', { name, exact: true });
-    await expect(dossier.getByRole('article', { name: `${name} example`, exact: true })).toBeVisible();
-    await dossier.getByRole('button', { name: 'Close dossier' }).click();
+  await page.goto('/#results');
+  const results = page.locator('#results-stage');
+  await results.scrollIntoViewIfNeeded();
+  await results.getByRole('button', { name: 'Choose an agent' }).click();
+  const picker = results.getByRole('group', { name: 'Choose an agent' });
+  for (const label of allLanes) {
+    await expect(picker.getByRole('button', { name: label, exact: true })).toBeVisible();
   }
+  await picker.getByRole('button', { name: 'Product', exact: true }).click();
+  await expect(results.getByText('03 · Product')).toBeVisible();
+  await expect(results.getByRole('heading', { name: 'Two clear paths. Zero invented savings.' })).toBeVisible();
+  await expect(page.locator('footer').getByRole('link', { name: 'Open console' })).toBeVisible();
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
   await page.screenshot({ path: testInfo.outputPath('showcase-mobile.png'), fullPage: true });
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 844 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
-});
-
-test('desktop navigation still works and a changed motion preference switches to native scrolling', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: 'Showcase' }).getByRole('link', { name: 'Agents', exact: true }).click();
-  await expect(page).toHaveURL(/#agents$/);
-  await expect(page.locator('.connected-orbit-shell')).toBeVisible();
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1366);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await expect(page.locator('.connected-orbit-shell')).toHaveCount(0);
-  const choice = page.getByRole('group', { name: 'Choose a specialist', exact: true }).getByRole('button', { name: 'PR & Policy', exact: true });
-  await choice.click();
-  const dossier = page.getByRole('dialog', { name: 'PR & Policy', exact: true });
-  await expect(dossier).toBeVisible();
-  await dossier.getByRole('button', { name: 'Close dossier' }).click();
-  await expect(choice).toBeInViewport();
-  await expect(choice).toBeFocused();
 });
 
 test('login and working console expose labelled, readable controls to assistive technology', async ({ page }, testInfo) => {
