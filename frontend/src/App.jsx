@@ -1,4 +1,5 @@
 import React, { useState, useEffect, Suspense } from 'react';
+import { DualThemeProvider } from './lib/themeContext';
 
 const InteractiveConsole = React.lazy(() => import('./components/console/InteractiveConsole'));
 const ConnectedFoundation = React.lazy(() => import('./components/foundation/ConnectedFoundation'));
@@ -48,36 +49,42 @@ export default function App() {
 
   if (isConsoleRoute(path)) {
     return (
-      <div className="min-h-screen bg-[#FBF9F5]">
-        <Suspense
-          fallback={
-            <div className="min-h-screen flex items-center justify-center font-mono text-xs text-[#4A505C]">
-              Initializing Operational Console...
-            </div>
-          }
-        >
-          <InteractiveConsole onBackToCaseStudy={navigateToShowcase} />
-        </Suspense>
-      </div>
+      <DualThemeProvider>
+        <div className="min-h-screen bg-[#FBF9F5]">
+          <Suspense
+            fallback={
+              <div className="min-h-screen flex items-center justify-center font-mono text-xs text-[#4A505C]">
+                Initializing Operational Console...
+              </div>
+            }
+          >
+            <InteractiveConsole onBackToCaseStudy={navigateToShowcase} />
+          </Suspense>
+        </div>
+      </DualThemeProvider>
     );
   }
 
   if (path !== '/') return (
-    <main className="mx-auto max-w-5xl px-6 py-20">
-      <h1 className="text-4xl font-semibold">Page not found</h1>
-      <p className="mt-4">This address doesn’t lead to a page.</p>
-      <div className="mt-8 flex flex-wrap gap-6">
-        <a className="inline-flex min-h-11 items-center underline" href="/">Visit the homepage</a>
-        <a className="inline-flex min-h-11 items-center underline" href="/console">Open the console</a>
-      </div>
-    </main>
+    <DualThemeProvider>
+      <main className="mx-auto max-w-5xl px-6 py-20">
+        <h1 className="text-4xl font-semibold">Page not found</h1>
+        <p className="mt-4">This address doesn’t lead to a page.</p>
+        <div className="mt-8 flex flex-wrap gap-6">
+          <a className="inline-flex min-h-11 items-center underline" href="/">Visit the homepage</a>
+          <a className="inline-flex min-h-11 items-center underline" href="/console">Open the console</a>
+        </div>
+      </main>
+    </DualThemeProvider>
   );
 
   return (
-    <ShowcaseBoundary>
-      <Suspense fallback={<main aria-busy="true"><p role="status">Loading the showcase…</p></main>}>
-        <ConnectedFoundation onOpenConsole={navigateToConsole} />
-      </Suspense>
-    </ShowcaseBoundary>
+    <DualThemeProvider>
+      <ShowcaseBoundary>
+        <Suspense fallback={<main aria-busy="true"><p role="status">Loading the showcase…</p></main>}>
+          <ConnectedFoundation onOpenConsole={navigateToConsole} />
+        </Suspense>
+      </ShowcaseBoundary>
+    </DualThemeProvider>
   );
 }

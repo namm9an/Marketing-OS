@@ -57,8 +57,8 @@ export function SpiderWrap({ children, className = '' }) {
     const step = Math.max(5, Math.round(halfSpan / 2));
 
     const styles = getComputedStyle(wrap);
-    const ink = styles.getPropertyValue('--ink').trim() || '#050d09';
-    const silk = styles.getPropertyValue('--yellow').trim() || '#e7d78a';
+    const ink = styles.getPropertyValue('--ink').trim() || '#f4f3ef';
+    const silk = styles.getPropertyValue('--paper').trim() || '#09090b';
 
     function traceWeb() {
       context.beginPath();
@@ -76,18 +76,18 @@ export function SpiderWrap({ children, className = '' }) {
       context.stroke();
     }
 
-    // Pass 1: crisp dark ink web outside & around the pill
+    // Pass 1: crisp bone-white/ash web outside & around the 4px rectangular button
     context.save();
     context.strokeStyle = ink;
-    context.globalAlpha = 0.62;
+    context.globalAlpha = 0.56;
     context.lineWidth = 1;
     traceWeb();
     context.restore();
 
-    // Pass 2: luminous silk web inside the hovered dark pill so threads stay crisp over --ink fill
+    // Pass 2: crisp contrasting inner web clipped cleanly to the 4px architectural rectangle
     if (target.matches(':hover')) {
       context.save();
-      const radius = Math.min(button.height / 2, 999);
+      const radius = 4;
       context.beginPath();
       if (typeof context.roundRect === 'function') {
         context.roundRect(btnLeft + 1, btnTop + 1, Math.max(0, button.width - 2), Math.max(0, button.height - 2), radius);
@@ -96,7 +96,7 @@ export function SpiderWrap({ children, className = '' }) {
       }
       context.clip();
       context.strokeStyle = silk;
-      context.globalAlpha = 0.62;
+      context.globalAlpha = 0.52;
       context.lineWidth = 0.95;
       traceWeb();
       context.restore();

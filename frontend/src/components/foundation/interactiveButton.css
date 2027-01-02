@@ -27,36 +27,36 @@
   align-items: center;
   justify-content: center;
   min-height: 46px;
-  padding: 0 24px;
+  padding: 0 22px;
   border: 1px solid var(--ib-border);
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--ib-bg);
   color: var(--ib-fg);
-  font-size: 15px;
-  font-weight: 600;
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 500;
   letter-spacing: -.01em;
   line-height: 1.1;
   text-decoration: none;
   white-space: nowrap;
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 220ms ease, box-shadow 220ms ease, background-color 220ms ease;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), background-color 160ms var(--ease-out), transform 160ms var(--ease-out);
 }
 
 .marketing-page .ib--primary {
-  --ib-bg: var(--yellow);
-  --ib-fg: var(--ink);
-  --ib-border: var(--ink);
-  --ib-fill: var(--ink);
-  --ib-hover-fg: var(--yellow);
-  --ib-dot-color: var(--ink);
-  box-shadow: 2px 2px 0 var(--ink);
+  --ib-bg: var(--mos-ink, var(--ink));
+  --ib-fg: var(--mos-ground, var(--paper));
+  --ib-border: var(--mos-ink, var(--ink));
+  --ib-fill: var(--mos-accent, #ff5a37);
+  --ib-hover-fg: #09090b;
+  --ib-dot-color: var(--mos-ground, var(--paper));
 }
 
 .marketing-page .ib--secondary {
   --ib-bg: transparent;
   --ib-fg: var(--ink);
-  --ib-border: var(--ink);
+  --ib-border: var(--mos-hairline-strong, var(--ink));
   --ib-fill: var(--ink);
   --ib-hover-fg: var(--paper);
   --ib-dot-color: var(--ink);
@@ -70,57 +70,60 @@
   --ib-hover-fg: var(--paper);
   --ib-dot-color: var(--ink);
   min-height: 44px;
-  padding: 0 22px;
+  padding: 0 20px;
   font-size: 14px;
 }
 
-.marketing-page .ib--picker:is(:hover, :focus-visible) {
+.marketing-page .ib--picker:focus-visible {
   --ib-border: var(--ink);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .marketing-page .ib--picker:hover {
+    --ib-border: var(--ink);
+  }
+}
+
 .marketing-page .ib--picker[aria-pressed="true"] {
-  --ib-bg: var(--yellow);
-  --ib-border: var(--ink);
-  --ib-hover-fg: var(--yellow);
-  box-shadow: 2px 2px 0 var(--ink);
+  --ib-bg: var(--mos-ink, var(--ink));
+  --ib-fg: var(--mos-ground, var(--paper));
+  --ib-border: var(--mos-ink, var(--ink));
+  --ib-fill: var(--mos-accent, #ff5a37);
+  --ib-hover-fg: #09090b;
+  --ib-dot-color: var(--mos-ground, var(--paper));
 }
 
 .marketing-page .ib--explain {
   --ib-bg: transparent;
   --ib-fg: var(--ink);
-  --ib-border: var(--ink);
+  --ib-border: var(--mos-hairline-strong, var(--ink));
   --ib-fill: var(--ink);
   --ib-hover-fg: var(--paper);
   --ib-dot-color: var(--ink);
   min-height: 44px;
-  padding: 0 22px;
+  padding: 0 20px;
   font-size: 14px;
 }
 
 .marketing-page .ib--explain[aria-expanded="true"] {
-  --ib-bg: var(--yellow);
-  --ib-hover-fg: var(--yellow);
-  box-shadow: 2px 2px 0 var(--ink);
+  --ib-bg: var(--mos-ink, var(--ink));
+  --ib-fg: var(--mos-ground, var(--paper));
+  --ib-border: var(--mos-ink, var(--ink));
+  --ib-fill: var(--mos-accent, #ff5a37);
+  --ib-hover-fg: #09090b;
+  --ib-dot-color: var(--mos-ground, var(--paper));
 }
 
 .ib-dot {
   position: absolute;
-  left: 16px;
-  top: 50%;
+  inset: 0;
   z-index: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
   background: var(--ib-dot-color);
-  transform: translateY(-50%) scale(1);
+  clip-path: circle(3.5px at 20px 50%);
   pointer-events: none;
   transition:
-    left 320ms cubic-bezier(.22, 1, .36, 1),
-    top 320ms cubic-bezier(.22, 1, .36, 1),
-    width 320ms cubic-bezier(.22, 1, .36, 1),
-    height 320ms cubic-bezier(.22, 1, .36, 1),
-    transform 320ms cubic-bezier(.22, 1, .36, 1),
-    background-color 220ms ease;
+    clip-path 240ms var(--ease-out),
+    background-color 180ms var(--ease-out);
 }
 
 .ib-idle {
@@ -130,7 +133,7 @@
   padding-left: 14px;
   transform: translateX(0);
   opacity: 1;
-  transition: transform 300ms cubic-bezier(.22, 1, .36, 1), opacity 240ms ease;
+  transition: transform 220ms var(--ease-out), opacity 180ms var(--ease-out);
 }
 
 .ib-hover {
@@ -145,34 +148,47 @@
   transform: translateX(26px);
   opacity: 0;
   pointer-events: none;
-  transition: transform 300ms cubic-bezier(.22, 1, .36, 1), opacity 240ms ease;
+  transition: transform 220ms var(--ease-out), opacity 180ms var(--ease-out);
 }
 
 .ib-icon {
   flex-shrink: 0;
 }
 
-.marketing-page .ib:is(:hover, :focus-visible) .ib-dot {
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
+.marketing-page .ib:focus-visible .ib-dot {
   background: var(--ib-fill);
-  transform: translateY(0) scale(1.65);
+  clip-path: circle(140% at 20px 50%);
 }
 
-.marketing-page .ib:is(:hover, :focus-visible) .ib-idle {
+.marketing-page .ib:focus-visible .ib-idle {
   transform: translateX(28px);
   opacity: 0;
 }
 
-.marketing-page .ib:is(:hover, :focus-visible) .ib-hover {
+.marketing-page .ib:focus-visible .ib-hover {
   transform: translateX(0);
   opacity: 1;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .marketing-page .ib:hover .ib-dot {
+    background: var(--ib-fill);
+    clip-path: circle(140% at 20px 50%);
+  }
+
+  .marketing-page .ib:hover .ib-idle {
+    transform: translateX(28px);
+    opacity: 0;
+  }
+
+  .marketing-page .ib:hover .ib-hover {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
 .marketing-page .ib:active {
-  transform: translateY(1px);
+  transform: scale(0.97);
 }
 
 .marketing-page .ib:focus-visible {
@@ -184,14 +200,13 @@
   .spider-canvas {
     display: none;
   }
+  .marketing-page .ib:active {
+    transform: none;
+  }
   .ib-dot,
   .ib-idle,
   .ib-hover {
-    transition: none;
-  }
-  .marketing-page .ib:is(:hover, :focus-visible) .ib-dot {
-    transform: none;
-    border-radius: 0;
+    transition: opacity 120ms ease, background-color 120ms ease;
   }
   .marketing-page .ib:is(:hover, :focus-visible) .ib-idle {
     transform: none;

@@ -251,7 +251,7 @@ function createRenderer(host, canvas) {
   }
 }
 
-export default function VectorWordmark({ text }) {
+export default function VectorWordmark({ text, className = '' }) {
   const host = useRef(null), canvas = useRef(null), labels = useRef([]);
   const renderer = useRef(null), frame = useRef(0), pointer = useRef(null);
   const blocked = useRef(false);
@@ -336,7 +336,7 @@ export default function VectorWordmark({ text }) {
     });
   }
 
-  return <h1 ref={host} className="connected-identity vector-wordmark" aria-label={text} data-wordmark-state={state}
+  return <h1 ref={host} className={`connected-identity vector-wordmark${className ? ` ${className}` : ''}`} aria-label={text} data-wordmark-state={state}
     onPointerMove={move} onPointerLeave={stop} onPointerCancel={stop}>
     {text.split(' ').map((word, wordIndex) => <Fragment key={`${word}-${wordIndex}`}>
       {wordIndex > 0 && ' '}

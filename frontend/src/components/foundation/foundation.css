@@ -1,8 +1,12 @@
 .marketing-page {
-  --ink: #050d09; --paper: #e1e1d8; --yellow: #e7d78a; --peach: #e4c185; --brown: #4e4739;
-  --rule: color-mix(in srgb, var(--ink) 24%, transparent);
-  background: var(--paper); color: var(--ink); min-height: 100vh; position: relative; isolation: isolate;
-  font-family: var(--font-sans); font-size: 16px; line-height: 1.65;
+  --ink: var(--mos-ink, #09090b);
+  --paper: var(--mos-ground, #f2f0ea);
+  --yellow: var(--mos-gate-fill, #e5c878);
+  --peach: var(--mos-horizon-crest, #e08c4a);
+  --brown: var(--mos-muted, #5c5952);
+  --rule: var(--mos-hairline, #d8d5cc);
+  background: var(--mos-ground, #09090b); color: var(--mos-ink, #f4f3ef); min-height: 100vh; position: relative; isolation: isolate;
+  font-family: var(--font-sans); font-weight: 300; font-size: 16.5px; line-height: 1.68;
 }
 .marketing-page::before { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0; background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.35' filter='url(%23n)'/%3E%3C/svg%3E"); background-size: 240px; mix-blend-mode: multiply; }
 .marketing-page.with-grain::before { opacity: .2; }
