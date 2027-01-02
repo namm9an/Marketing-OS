@@ -88,26 +88,31 @@ it('pauses the document and leaves nested scroll native until the open dialog cl
   await waitFor(() => expect(instance.isStopped).toBe(false));
 });
 
-it('wakes only for wheel motion and cancels a running frame on native history navigation', () => {
+it('syncs Lenis through GSAP ticker and interrupts an active glide on native history navigation', async () => {
+  const { default: gsap } = await import('gsap');
+  const addSpy = vi.spyOn(gsap.ticker, 'add');
+  const removeSpy = vi.spyOn(gsap.ticker, 'remove');
+
   setDesktopMotion(true);
-  const requestFrame = vi.fn(() => 44);
-  const cancelFrame = vi.fn();
-  vi.stubGlobal('requestAnimationFrame', requestFrame);
-  vi.stubGlobal('cancelAnimationFrame', cancelFrame);
-
-  renderHook(useHomepageScroll);
+  const { unmount } = renderHook(useHomepageScroll);
   const instance = Lenis.mock.instances.at(-1);
-  const receiveWheel = instance.on.mock.calls.find(([name]) => name === 'virtual-scroll')[1];
-  expect(requestFrame).not.toHaveBeenCalled();
-  receiveWheel({ event: { type: 'touchmove' } });
-  receiveWheel({ event: { type: 'wheel', ctrlKey: true } });
-  expect(requestFrame).not.toHaveBeenCalled();
 
-  receiveWheel({ event: { type: 'wheel' } });
-  expect(requestFrame).toHaveBeenCalledOnce();
+  expect(instance.on).toHaveBeenCalledWith('scroll', expect.any(Function));
+  expect(addSpy).toHaveBeenCalledWith(expect.any(Function), false, true);
+
+  // Idle popstate should not stop/restart Lenis
+  instance.stop.mockClear();
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  expect(instance.stop).not.toHaveBeenCalled();
+
+  // Active smooth glide should be interrupted cleanly and left unstopped
   instance.isScrolling = 'smooth';
   window.dispatchEvent(new PopStateEvent('popstate'));
-  expect(cancelFrame).toHaveBeenCalledWith(44);
   expect(instance.stop).toHaveBeenCalledOnce();
   expect(instance.isStopped).toBe(false);
+
+  unmount();
+  expect(removeSpy).toHaveBeenCalled();
+  addSpy.mockRestore();
+  removeSpy.mockRestore();
 });
