@@ -1,0 +1,35 @@
+.mos-ar-host {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.mos-ar-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mos-ar-visual {
+  display: inline;
+}
+
+.mos-ar-word {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.mos-ar-char {
+  display: inline-block;
+}
+
+.mos-ar-space {
+  display: inline-block;
+  width: 0.28em;
+}

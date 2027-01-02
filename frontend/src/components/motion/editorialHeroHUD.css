@@ -1,0 +1,258 @@
+.mos-hero {
+  position: sticky;
+  top: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100svh;
+  min-height: 620px;
+  background: #09090b;
+  color: #f4f3ef;
+  overflow: hidden;
+}
+
+.mos-hero-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding-top: 104px;
+  padding-bottom: clamp(56px, 8svh, 96px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  transform-origin: center top;
+}
+
+.mos-hero-media {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  transform-origin: center bottom;
+  will-change: transform;
+}
+
+.mos-hero-fluid-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #09090b;
+}
+
+.mos-hero-fluid-fallback-pic {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mos-hero-fluid-fallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: right bottom;
+}
+
+.mos-hero-fluid-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  opacity: 0;
+  transition: opacity 240ms var(--ease-out);
+}
+
+.mos-hero-fluid-canvas.is-ready {
+  opacity: 1;
+}
+
+/* Restrained left-edge & top navbar protection leaving the right-side metallic Iris completely unobstructed */
+.mos-hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background:
+    linear-gradient(90deg, rgba(9, 9, 11, 0.88) 0%, rgba(9, 9, 11, 0.42) 30%, rgba(9, 9, 11, 0) 44%),
+    linear-gradient(180deg, rgba(9, 9, 11, 0.46) 0%, rgba(9, 9, 11, 0) 14%);
+  pointer-events: none;
+}
+
+/* Micro-ASCII fluid field occupying strictly the remaining #09090b void beside the Iris */
+.mos-hero-ascii-field {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* Quiet binary shadow telemetry block tucked in lower shadow (Arrakis Hero composition) */
+.mos-hero-binary {
+  position: absolute;
+  right: clamp(24px, 4.6vw, 76px);
+  bottom: 34px;
+  z-index: 2;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 520ms var(--ease-out);
+}
+
+.mos-hero-binary-row {
+  fill: rgba(244, 243, 239, 0.28);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+}
+
+.mos-hero-binary.is-quiet {
+  opacity: 0.35;
+}
+
+/* Foreground content anchored over clean left obsidian space */
+.mos-hero-inner {
+  position: relative;
+  z-index: 3;
+  width: min(1440px, 100%);
+  margin-inline: auto;
+  padding-inline: clamp(20px, 4.6vw, 76px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(54px, 8.5vh, 104px);
+}
+
+.mos-hero-copy {
+  max-width: 560px;
+}
+
+.mos-hero-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mos-hero .mos-hero-wordmark {
+  display: inline-flex;
+  align-self: flex-start;
+  font-family: var(--font-display);
+  font-size: clamp(64px, 8.4vw, 124px);
+  font-weight: 500;
+  line-height: 0.94;
+  letter-spacing: -0.025em;
+  color: #f4f3ef;
+  padding: 6px 14px 10px 0;
+  margin-left: -2px;
+  cursor: crosshair;
+}
+
+.mos-hero .mos-hero-wordmark .vector-wordmark-label {
+  color: #9a9891;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.mos-hero-title-sub {
+  font-family: var(--font-sans);
+  font-size: clamp(21px, 2.2vw, 30px);
+  font-weight: 300;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+  color: rgba(244, 243, 239, 0.86);
+  max-width: 44ch;
+}
+
+/* Once-only 1.2s ease-out staggered arrival (progressive enhancement: readable without JS) */
+.mos-hero-enter-title {
+  animation: mos-hero-arrive 560ms var(--mi-ease) both;
+}
+
+.mos-hero-enter-word {
+  display: inline-block;
+  animation: mos-hero-arrive 460ms var(--mi-ease) both;
+  animation-delay: var(--word-delay, 240ms);
+}
+
+.mos-hero-enter-cta {
+  animation: mos-hero-arrive 480ms var(--mi-ease) 720ms both;
+}
+
+@keyframes mos-hero-arrive {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    filter: blur(0);
+  }
+}
+
+.mos-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 28px;
+}
+
+/* Spider-wrapped rectangular button on Hero */
+.marketing-page .mos-hero-spider-btn {
+  --ib-bg: rgba(18, 19, 22, 0.64);
+  --ib-fg: #f4f3ef;
+  --ib-border: rgba(244, 243, 239, 0.34);
+  --ib-fill: #f4f3ef;
+  --ib-hover-fg: #09090b;
+  --ib-dot-color: #f4f3ef;
+  backdrop-filter: blur(8px);
+  font-family: var(--font-display);
+  font-weight: 500;
+  min-height: 48px;
+  padding: 0 24px;
+  border-radius: 4px;
+}
+
+@media (max-width: 860px) {
+  .mos-hero {
+    position: relative;
+    height: auto;
+    min-height: 100svh;
+  }
+  .mos-hero-stage {
+    min-height: 100svh;
+    padding-top: 118px;
+  }
+  .mos-hero-fluid-fallback {
+    object-fit: cover;
+    object-position: 67.5% top;
+  }
+  .mos-hero-binary {
+    display: none;
+  }
+  .mos-hero-scrim {
+    background:
+      linear-gradient(180deg, rgba(9, 9, 11, 0.52) 0%, rgba(9, 9, 11, 0.14) 36%, rgba(9, 9, 11, 0.86) 76%, #09090b 100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mos-hero {
+    position: relative;
+  }
+  .mos-hero-enter-title,
+  .mos-hero-enter-word,
+  .mos-hero-enter-cta {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
