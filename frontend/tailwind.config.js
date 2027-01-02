@@ -7,9 +7,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        display: ['var(--font-display)', 'Satoshi', 'sans-serif'],
-        sans: ['var(--font-sans)', 'Plus Jakarta Sans', 'sans-serif'],
-        mono: ['var(--font-mono)', 'JetBrains Mono', 'monospace'],
+        display: ['var(--font-display)'],
+        sans: ['var(--font-sans)'],
+        mono: ['var(--font-mono)'],
       },
       colors: {
         canvas: 'var(--bg-canvas)',
