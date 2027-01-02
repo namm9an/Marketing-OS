@@ -24,6 +24,8 @@ export function adaptExecution(value) {
     source: ['live', 'mock', 'mixed'].includes(raw.source) ? raw.source : 'unknown',
     model: string(raw.model), requestedModel: string(raw.requested_model),
     attempts: count(raw.attempts), latencyMs: number(raw.latency_ms), totalWallMs: number(raw.total_wall_ms),
+    retrievalMs: number(raw.retrieval_ms), costUsd: number(raw.cost_usd),
+    traceId: string(raw.trace_id), requestId: string(raw.request_id),
     totalTokens: count(raw.total_tokens), promptTokens: count(raw.prompt_tokens),
     completionTokens: count(raw.completion_tokens), thoughtsTokens: count(raw.thoughts_tokens),
     finishReason: string(raw.finish_reason), fallbackUsed: boolean(raw.fallback_used),
@@ -68,6 +70,10 @@ export function adaptEvidence(workflow, value, capturedRetrievals = []) {
     evidence.kind = Array.isArray(raw.citations) ? 'corpus-links' : 'unavailable';
     evidence.citations = list(raw.citations).map(fact);
     evidence.note = 'Source links from the corpus network, not a complete per-worker retrieval trace.';
+  } else if (workflow === 'social_content') {
+    evidence.citedIds = list(raw.evidence_ids).filter((id) => string(id));
+    evidence.kind = evidence.citedIds.length ? 'cited-ids' : 'unavailable';
+    evidence.note = 'Cited evidence IDs verified against the shared corpus; private specialist memories remain isolated.';
   }
   return evidence;
 }
@@ -83,15 +89,32 @@ export function adaptWorkflow(workflow, value, options = {}) {
   const raw = object(value);
   const decision = object(raw.decision);
   const request = object(options.request);
-  const kind = ['run', 'chat', 'triage', 'digest', 'legacy'].includes(workflow) ? workflow : 'unsupported';
+  const kind = ['run', 'chat', 'triage', 'digest', 'social_content', 'legacy'].includes(workflow) ? workflow : 'unsupported';
+  const deliverable = object(raw.deliverable);
   const recordedAgent = /^langgraph:([^:]+):/.exec(string(decision.reasoning_source) || '')?.[1];
   const agents = kind === 'run' ? [string(request.agent_type) || recordedAgent].filter(Boolean)
     : kind === 'chat' ? [string(raw.agent)].filter(Boolean)
       : kind === 'triage' ? list(raw.agents).filter((id) => string(id))
-        : kind === 'digest' ? list(raw.agent_briefs).map((brief) => string(object(brief).agent)).filter(Boolean) : [];
+        : kind === 'social_content' ? ['social']
+          : kind === 'digest' ? list(raw.agent_briefs).map((brief) => string(object(brief).agent)).filter(Boolean) : [];
+  const socialBody = kind === 'social_content'
+    ? (string(deliverable.body_markdown)
+      || string(deliverable.full_post)
+      || (Array.isArray(deliverable.posts) && deliverable.posts.length ? deliverable.posts.join('\n\n') : null)
+      || string(deliverable.summary)
+      || string(deliverable.topic_hook))
+    : null;
   const body = kind === 'run' ? string(raw.positioning?.statement)
     : kind === 'chat' ? string(raw.reply) : kind === 'triage' ? string(raw.answer)
-      : kind === 'digest' ? string(raw.executive_summary) : null;
+      : kind === 'digest' ? string(raw.executive_summary)
+        : kind === 'social_content' ? socialBody : null;
+  const title = kind === 'social_content'
+    ? (string(deliverable.title)
+      || string(deliverable.subject_line)
+      || string(deliverable.topic_hook)
+      || string(deliverable.hook_before_fold)
+      || string(decision.selected_option))
+    : (string(decision.selected_option) || string(raw.headline));
   const state = raw.error || raw.success === false ? 'error' : body ? 'available' : 'unavailable';
   const risk = boolean(decision.escalated) ?? boolean(raw.governance?.escalated) ?? boolean(raw.escalated)
     ?? boolean(options.reviewRow?.escalated);
@@ -99,7 +122,7 @@ export function adaptWorkflow(workflow, value, options = {}) {
     schemaVersion: 1, workflow: kind, state,
     id: string(decision.id) || string(raw.decision_id) || string(options.id),
     input: { text: string(raw.goalStatement) || string(request.goal) || string(request.message), agents },
-    output: { title: string(decision.selected_option) || string(raw.headline), text: body,
+    output: { title, text: body,
       rationale: string(decision.rationale), risks: string(decision.risks), confidence: string(decision.confidence),
       recommendedAction: string(raw.recommended_action),
       views: list(raw.views).map((view) => ({ agent: string(object(view).agent), text: string(object(view).view), execution: adaptExecution(object(view).metrics) })),
@@ -107,7 +130,7 @@ export function adaptWorkflow(workflow, value, options = {}) {
         text: string(object(brief).finding), confidence: string(object(brief).confidence), execution: adaptExecution(object(brief).metrics) })),
       competitorMovements: clone(list(raw.competitor_movements)), recommendedActions: clone(list(raw.recommended_actions)),
     },
-    execution: adaptExecution(raw.metrics),
+    execution: adaptExecution(raw.telemetry || raw.metrics),
     evidence: adaptEvidence(kind, raw, list(options.capturedRetrievals)),
     governance: { escalated: risk,
       reason: string(decision.escalation_reason) || string(raw.governance?.escalation_reason) || string(raw.escalation_reason),

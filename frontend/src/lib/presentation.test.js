@@ -100,4 +100,40 @@ describe('workflow presentation contracts', () => {
     expect(safeHttpUrl('not a url')).toBeNull();
     expect(safeHttpUrl('')).toBeNull();
   });
+
+  it('adapts social_content deliverables and extended telemetry fields accurately', () => {
+    const view = adaptWorkflow('social_content', {
+      success: true,
+      status: 'completed',
+      decision_id: 'sc-1',
+      evidence_ids: ['ev-1', 'ev-2'],
+      deliverable: {
+        content_type: 'blog_technical',
+        title: 'Deterministic Grounding Architecture',
+        body_markdown: 'Body content grounded in verified facts.',
+      },
+      telemetry: {
+        source: 'live',
+        model: 'gemini-3.8-flash',
+        retrieval_ms: 14.5,
+        cost_usd: 0.001234,
+        trace_id: '0123456789abcdef0123456789abcdef',
+        request_id: 'req-42',
+      },
+    });
+    expect(view.workflow).toBe('social_content');
+    expect(view.state).toBe('available');
+    expect(view.input.agents).toEqual(['social']);
+    expect(view.output.title).toBe('Deterministic Grounding Architecture');
+    expect(view.output.text).toBe('Body content grounded in verified facts.');
+    expect(view.evidence.kind).toBe('cited-ids');
+    expect(view.evidence.citedIds).toEqual(['ev-1', 'ev-2']);
+    expect(view.execution).toMatchObject({
+      source: 'live',
+      retrievalMs: 14.5,
+      costUsd: 0.001234,
+      traceId: '0123456789abcdef0123456789abcdef',
+      requestId: 'req-42',
+    });
+  });
 });
