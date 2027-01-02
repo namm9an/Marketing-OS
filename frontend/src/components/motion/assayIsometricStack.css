@@ -1,0 +1,872 @@
+/* Screen 5 glides UP cleanly over the receding silver-white Orb using the EXACT Screen 2 #09090b + white/ash grain blueprint */
+#platform {
+  position: relative;
+  z-index: 5;
+  margin-top: -100svh;
+  scroll-margin-top: 0;
+  background-color: #09090b;
+  background-image: var(--mos-blueprint-grain);
+  background-size: 240px 240px;
+  border-top: 1px solid rgba(244, 243, 239, 0.14);
+  box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.24);
+}
+
+#agents-stack {
+  scroll-margin-top: 0;
+}
+
+.mos-iso-section {
+  position: relative;
+  color: var(--mos-ink);
+  background-color: #09090b;
+  background-image: var(--mos-blueprint-grain);
+  background-size: 240px 240px;
+}
+
+/* Heading scrolls cleanly inside the curtain above the pinned 100svh monument */
+.mos-iso-header {
+  width: min(1440px, 100%);
+  margin-inline: auto;
+  padding: clamp(92px, 10svh, 132px) clamp(20px, 4.6vw, 76px) clamp(12px, 2vw, 24px);
+  display: flex;
+  justify-content: center;
+  text-align: center;
+}
+
+.mos-iso-title {
+  margin: 0;
+  max-width: 680px;
+  font-family: var(--font-display);
+  font-size: clamp(28px, 3.1vw, 44px);
+  font-weight: 400;
+  line-height: 1.14;
+  letter-spacing: -0.022em;
+  color: #f4f3ef;
+}
+
+/* Outer scroll runway (NO overflow property so position: sticky works natively with Lenis) */
+.mos-iso-runway {
+  position: relative;
+  height: 360svh;
+}
+
+/* Full-viewport monument stage on the exact same Screen 2 #09090b + fine white/ash grain blueprint (zero blue, zero fog) */
+.mos-iso-viewport {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  width: 100%;
+  padding: clamp(74px, 8svh, 90px) clamp(20px, 4.6vw, 76px) clamp(20px, 3svh, 36px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-x: clip;
+  background-color: #09090b;
+  background-image: var(--mos-blueprint-grain);
+  background-size: 240px 240px;
+}
+
+/* 3-Column Inner-Bracket Architectural Stage: ] left · large SVG center · [ right */
+.mos-iso-grid {
+  width: min(1360px, 100%);
+  display: grid;
+  grid-template-columns: minmax(96px, 148px) minmax(0, 1fr) minmax(136px, 184px);
+  align-items: center;
+  gap: clamp(16px, 3vw, 48px);
+}
+
+.mos-iso-rail {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.mos-iso-rail-left {
+  justify-self: end;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mos-iso-rail-right {
+  justify-self: start;
+}
+
+.mos-iso-rail-bracket {
+  width: 8px;
+  flex: 0 0 8px;
+  pointer-events: none;
+  border-top: 1px solid rgba(244, 243, 239, 0.24);
+  border-bottom: 1px solid rgba(244, 243, 239, 0.24);
+}
+
+.mos-iso-rail-bracket-inner-r {
+  border-right: 1px solid rgba(244, 243, 239, 0.24);
+}
+
+.mos-iso-rail-bracket-inner-l {
+  border-left: 1px solid rgba(244, 243, 239, 0.24);
+}
+
+.mos-iso-rail-items,
+.mos-iso-rail-names {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 12px;
+}
+
+/* Scoped with .marketing-page to beat .marketing-page button (0,2,0) in foundation.css */
+.marketing-page .mos-iso-index-btn,
+.mos-iso-index-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #9a9891;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 180ms var(--ease-out), transform 150ms var(--ease-out);
+}
+
+.marketing-page .mos-iso-index-btn.is-docked,
+.mos-iso-index-btn.is-docked {
+  color: rgba(244, 243, 239, 0.62);
+}
+
+.marketing-page .mos-iso-index-btn.is-unified,
+.mos-iso-index-btn.is-unified,
+.marketing-page .mos-iso-index-btn.is-active,
+.mos-iso-index-btn.is-active {
+  color: #f4f3ef;
+}
+
+.marketing-page .mos-iso-index-btn.is-active .mos-iso-index-num,
+.mos-iso-index-btn.is-active .mos-iso-index-num {
+  color: #ff5a37;
+}
+
+.mos-iso-mini-diamond {
+  width: 28px;
+  height: 17px;
+  flex: 0 0 auto;
+}
+
+.marketing-page .mos-iso-name-btn,
+.mos-iso-name-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #9a9891;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  text-transform: uppercase;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 180ms var(--ease-out), transform 150ms var(--ease-out);
+}
+
+.marketing-page .mos-iso-name-btn.is-docked,
+.mos-iso-name-btn.is-docked {
+  color: rgba(244, 243, 239, 0.62);
+}
+
+.marketing-page .mos-iso-name-btn.is-unified,
+.mos-iso-name-btn.is-unified {
+  color: #f4f3ef;
+}
+
+.marketing-page .mos-iso-name-btn.is-active,
+.mos-iso-name-btn.is-active {
+  color: #f4f3ef;
+  font-weight: 500;
+}
+
+.marketing-page .mos-iso-index-btn:not(:disabled):active,
+.marketing-page .mos-iso-name-btn:not(:disabled):active,
+.mos-iso-index-btn:not(:disabled):active,
+.mos-iso-name-btn:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+.mos-iso-name-dot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 5px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 180ms var(--ease-out);
+}
+
+.mos-iso-name-btn.is-docked .mos-iso-name-dot {
+  background: rgba(244, 243, 239, 0.34);
+}
+
+.mos-iso-name-btn.is-unified .mos-iso-name-dot {
+  background: rgba(244, 243, 239, 0.74);
+}
+
+.mos-iso-name-btn.is-active .mos-iso-name-dot {
+  background: #ff5a37;
+}
+
+.marketing-page .mos-iso-index-btn:focus-visible,
+.marketing-page .mos-iso-name-btn:focus-visible,
+.mos-iso-index-btn:focus-visible,
+.mos-iso-name-btn:focus-visible {
+  outline: 2px solid #ff5a37;
+  outline-offset: 2px;
+}
+
+/* Center Framed Isometric Stage (4 architectural corner crop marks) */
+.mos-iso-stage {
+  position: relative;
+  width: 100%;
+  max-width: min(760px, 100%);
+  margin-inline: auto;
+  padding: 20px 24px;
+}
+
+.mos-iso-corner {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  opacity: 0.34;
+}
+
+.mos-iso-corner-tl {
+  top: 0;
+  left: 0;
+  border-top: 1px solid #f4f3ef;
+  border-left: 1px solid #f4f3ef;
+}
+
+.mos-iso-corner-tr {
+  top: 0;
+  right: 0;
+  border-top: 1px solid #f4f3ef;
+  border-right: 1px solid #f4f3ef;
+}
+
+.mos-iso-corner-bl {
+  bottom: 0;
+  left: 0;
+  border-bottom: 1px solid #f4f3ef;
+  border-left: 1px solid #f4f3ef;
+}
+
+.mos-iso-corner-br {
+  bottom: 0;
+  right: 0;
+  border-bottom: 1px solid #f4f3ef;
+  border-right: 1px solid #f4f3ef;
+}
+
+/* Decorative SVG — never dumps hidden SVG text into page copy/selection */
+.mos-iso-svg {
+  width: 100%;
+  height: auto;
+  max-height: min(76svh, 680px);
+  display: block;
+  margin-inline: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Weightless airborne float + inverse detached ground shadow breath */
+.mos-iso-levitate {
+  animation: mos-iso-float 6.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.mos-iso-ground-shadow {
+  transform-box: fill-box;
+  transform-origin: center center;
+  animation: mos-iso-shadow-breathe 6.2s ease-in-out infinite;
+}
+
+@keyframes mos-iso-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-9px);
+  }
+}
+
+@keyframes mos-iso-shadow-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(0.90);
+    opacity: 0.50;
+  }
+}
+
+.mos-iso-slab {
+  cursor: pointer;
+  transform-box: view-box;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.mos-iso-solid,
+.mos-iso-deck-plane,
+.mos-plate-medallion {
+  pointer-events: none;
+}
+
+.mos-iso-deck-plane,
+.mos-plate-medallion {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.mos-iso-top-face {
+  stroke: rgba(244, 243, 239, 0.38);
+  stroke-width: 1.2;
+}
+
+.mos-iso-top-spotlight {
+  stroke: rgba(244, 243, 239, 0.84);
+  stroke-width: 1.35;
+  opacity: 0;
+}
+
+.mos-iso-side-left {
+  fill: #1d1e22;
+  stroke: rgba(244, 243, 239, 0.26);
+  stroke-width: 1;
+}
+
+.mos-iso-side-right {
+  fill: #111215;
+  stroke: rgba(244, 243, 239, 0.2);
+  stroke-width: 1;
+}
+
+.mos-iso-side-seam {
+  stroke: rgba(244, 243, 239, 0.32);
+  stroke-width: 1;
+}
+
+.mos-iso-deck-line {
+  stroke: rgba(244, 243, 239, 0.16);
+  stroke-width: 1;
+}
+
+/* Minimal Crisp Deck Typography */
+.mos-deck-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  fill: #f4f3ef;
+  letter-spacing: -0.01em;
+}
+
+.mos-deck-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  fill: rgba(244, 243, 239, 0.84);
+  letter-spacing: 0.06em;
+}
+
+.mos-deck-pill.is-accent {
+  fill: #ff5a37;
+}
+
+.mos-deck-kpi {
+  font-family: var(--font-display);
+  font-size: 21px;
+  font-weight: 500;
+  fill: #f4f3ef;
+  letter-spacing: -0.02em;
+}
+
+.mos-deck-stat {
+  font-family: var(--font-display);
+  font-size: 38px;
+  font-weight: 500;
+  fill: #f4f3ef;
+  letter-spacing: -0.03em;
+}
+
+.mos-deck-stat-sub {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  fill: rgba(244, 243, 239, 0.72);
+}
+
+.mos-deck-cta-label {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  fill: #f4f3ef;
+  letter-spacing: 0.01em;
+}
+
+.mos-deck-foot-line {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 400;
+  fill: rgba(244, 243, 239, 0.76);
+}
+
+.mos-deck-foot-line.is-dim {
+  fill: rgba(244, 243, 239, 0.52);
+}
+
+.mos-deck-foot {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  fill: rgba(244, 243, 239, 0.78);
+  letter-spacing: 0.08em;
+}
+
+.mos-deck-foot.is-accent {
+  fill: #ff5a37;
+}
+
+.mos-deck-foot.is-dim {
+  fill: rgba(244, 243, 239, 0.48);
+}
+
+/* Minimal Click-to-Open Agent Detail Panel (zero carousel photos) */
+.mos-iso-drawer {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 12;
+  width: min(356px, calc(100% - 32px));
+  padding: 18px 20px;
+  border: 1px solid rgba(244, 243, 239, 0.18);
+  border-radius: 6px;
+  background: rgba(12, 12, 15, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: mosDrawerIn 200ms var(--ease-out) both;
+}
+
+@keyframes mosDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mos-iso-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mos-iso-drawer-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #b0aea7;
+}
+
+.marketing-page .mos-iso-drawer-close,
+.mos-iso-drawer-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgba(244, 243, 239, 0.16);
+  border-radius: 4px;
+  background: transparent;
+  color: #c8c6bf;
+  cursor: pointer;
+  transition: border-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+
+.marketing-page .mos-iso-drawer-close:hover,
+.mos-iso-drawer-close:hover {
+  border-color: rgba(244, 243, 239, 0.42);
+  color: #f4f3ef;
+  background: rgba(244, 243, 239, 0.06);
+}
+
+.marketing-page .mos-iso-drawer-close:focus-visible,
+.mos-iso-drawer-close:focus-visible {
+  outline: 2px solid #ff5a37;
+  outline-offset: 2px;
+}
+
+.mos-iso-drawer-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  color: #f4f3ef;
+}
+
+.mos-iso-drawer-body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 300;
+  line-height: 1.55;
+  color: #b7b5ae;
+  text-wrap: pretty;
+}
+
+.mos-iso-drawer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(244, 243, 239, 0.12);
+}
+
+.mos-iso-drawer-anchor {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: #ff7a5c;
+  letter-spacing: 0.04em;
+}
+
+.marketing-page .mos-iso-drawer-link,
+.mos-iso-drawer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #f4f3ef;
+  text-decoration: none;
+  transition: color 160ms var(--ease-out);
+}
+
+.marketing-page .mos-iso-drawer-link:hover,
+.mos-iso-drawer-link:hover {
+  color: #ff5a37;
+}
+
+.marketing-page .mos-iso-drawer-link:focus-visible,
+.mos-iso-drawer-link:focus-visible {
+  outline: 2px solid #ff5a37;
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* ==========================================================================
+   Sleek Luminous Beam, Shimmer & Orbital Motion (gated on active visible slab)
+   ========================================================================== */
+
+.mos-orbit-slow,
+.mos-ring-ripple,
+.mos-anim-medallion-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-beam-perimeter {
+  animation: mosPerimeterTrace 7.5s linear infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-glass-shimmer {
+  animation: mosGlassShimmer 5.6s var(--ease-in-out) infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-beam-flow {
+  animation: mosBeamFlow 2.8s linear infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-beam-flow-fast {
+  animation: mosBeamFlow 2.1s linear infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-beam-d1 {
+  animation-delay: -0.7s;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-beam-d2 {
+  animation-delay: -1.4s;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-beam-arc {
+  animation: mosArcSweep 2.6s linear infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-orbit-slow {
+  animation: mosMedallionOrbit 18s linear infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-node-breathe {
+  animation: mosNodeBreathe 2.4s var(--ease-in-out) infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-ring-ripple {
+  animation: mosRingRipple 2.8s var(--ease-out) infinite;
+}
+
+.mos-iso-deck-plane[data-deck-live='true'] .mos-ring-delay {
+  animation-delay: -1.4s;
+}
+
+.mos-plate-medallion[data-medallion-live='true'] .mos-anim-medallion-orbit {
+  animation: mosMedallionOrbit 28s linear infinite;
+}
+
+.mos-plate-medallion[data-medallion-live='true'] .mos-radial-pulse {
+  animation: mosRadialPulse 2.4s linear infinite;
+}
+
+.mos-plate-medallion[data-medallion-live='true'] .mos-radial-d1 { animation-delay: -0.6s; }
+.mos-plate-medallion[data-medallion-live='true'] .mos-radial-d2 { animation-delay: -1.2s; }
+.mos-plate-medallion[data-medallion-live='true'] .mos-radial-d3 { animation-delay: -1.8s; }
+
+@keyframes mosPerimeterTrace {
+  from { stroke-dashoffset: 912; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mosGlassShimmer {
+  0%, 100% { transform: translateX(-40px) skewX(-18deg); opacity: 0; }
+  18% { opacity: 1; }
+  58% { transform: translateX(460px) skewX(-18deg); opacity: 0; }
+}
+
+@keyframes mosBeamFlow {
+  from { stroke-dashoffset: 260; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mosArcSweep {
+  from { stroke-dashoffset: 180; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mosRadialPulse {
+  from { stroke-dashoffset: 80; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes mosNodeBreathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+@keyframes mosRingRipple {
+  0% { transform: scale(0.35); opacity: 0; }
+  20% { opacity: 0.9; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+
+@keyframes mosMedallionOrbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .marketing-page .mos-iso-index-btn:hover,
+  .marketing-page .mos-iso-name-btn:hover,
+  .mos-iso-index-btn:hover,
+  .mos-iso-name-btn:hover {
+    color: #f4f3ef;
+  }
+
+  .mos-iso-slab:hover .mos-iso-top-face {
+    stroke: rgba(244, 243, 239, 0.66);
+  }
+}
+
+/* Responsive tablet & mobile sticky runway */
+@media (max-width: 960px) {
+  .mos-iso-runway {
+    height: 270svh;
+  }
+
+  .mos-iso-viewport {
+    padding: 78px 16px 20px;
+  }
+
+  .mos-iso-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .mos-iso-rail-left,
+  .mos-iso-rail-bracket {
+    display: none;
+  }
+
+  .mos-iso-rail-right {
+    justify-self: stretch;
+    max-width: 100%;
+  }
+
+  .mos-iso-rail-names {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 10px;
+    width: 100%;
+    padding-block: 4px;
+  }
+
+  .marketing-page .mos-iso-name-btn,
+  .mos-iso-name-btn {
+    min-height: 44px;
+    padding: 6px 8px;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+  }
+
+  .marketing-page .mos-iso-name-btn.is-active,
+  .mos-iso-name-btn.is-active {
+    text-decoration: underline;
+    text-decoration-color: #ff5a37;
+    text-underline-offset: 6px;
+    text-decoration-thickness: 1.5px;
+  }
+
+  .mos-iso-stage {
+    padding: 14px 10px;
+  }
+
+  .mos-iso-svg {
+    max-height: clamp(240px, 50svh, 420px);
+  }
+
+  .mos-iso-drawer {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    width: 100%;
+    margin-top: 12px;
+  }
+}
+
+@media (max-width: 900px) {
+  #platform {
+    margin-top: 0;
+    box-shadow: none;
+  }
+
+  #platform::before {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  #platform,
+  #agents-stack {
+    scroll-margin-top: 118px;
+  }
+
+  .mos-iso-viewport {
+    padding-top: 116px;
+  }
+
+  .mos-iso-title {
+    font-size: clamp(24px, 6vw, 32px);
+    line-height: 1.12;
+  }
+}
+
+/* Short viewport / 200% zoom fallback */
+@media (max-height: 620px) {
+  .mos-iso-runway {
+    height: auto;
+    min-height: 0;
+  }
+
+  .mos-iso-viewport {
+    position: relative;
+    top: auto;
+    height: auto;
+    padding-block: 36px;
+  }
+}
+
+/* Reduced motion: static full monument */
+@media (prefers-reduced-motion: reduce) {
+  #platform {
+    margin-top: 0;
+    box-shadow: none;
+  }
+
+  #platform::before {
+    display: none;
+  }
+
+  .mos-iso-levitate,
+  .mos-iso-ground-shadow {
+    animation: none;
+  }
+
+  .mos-iso-slab {
+    will-change: auto;
+  }
+
+  .mos-iso-runway {
+    height: auto;
+    min-height: 0;
+  }
+
+  .mos-iso-viewport {
+    position: relative;
+    top: auto;
+    height: auto;
+    padding-block: 36px;
+  }
+
+  .mos-iso-deck-plane[data-deck-live='true'] *,
+  .mos-plate-medallion[data-medallion-live='true'] * {
+    animation: none !important;
+  }
+
+  .marketing-page .mos-iso-index-btn:not(:disabled):active,
+  .marketing-page .mos-iso-name-btn:not(:disabled):active,
+  .mos-iso-index-btn:not(:disabled):active,
+  .mos-iso-name-btn:not(:disabled):active {
+    transform: none;
+  }
+}
