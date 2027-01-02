@@ -1,0 +1,292 @@
+.mos-flex-section {
+  position: relative;
+  width: 100%;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: clamp(84px, 9svh, 112px) 0 clamp(48px, 6svh, 76px);
+  color: var(--mos-ink);
+  overflow-x: clip;
+}
+
+.mos-flex-header {
+  width: min(1440px, 100%);
+  margin-inline: auto;
+  padding-inline: clamp(20px, 4.6vw, 76px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  margin-bottom: clamp(8px, 1.2vw, 14px);
+}
+
+.mos-flex-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(23px, 2.4vw, 34px);
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--mos-ink);
+}
+
+/* Full-bleed edge-to-edge glass ribbon stage sized so headline + ribbon + controls fit in 900px viewport */
+.mos-flex-stage {
+  position: relative;
+  width: 100%;
+  height: clamp(410px, 57svh, 560px);
+  cursor: grab;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+}
+
+.mos-flex-stage:active {
+  cursor: grabbing;
+}
+
+.mos-flex-stage.is-focused {
+  cursor: zoom-out;
+}
+
+.mos-flex-stage:focus-visible {
+  outline: 1px solid rgba(244, 243, 239, 0.45);
+  outline-offset: -4px;
+}
+
+.mos-flex-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Centered active title + counter + Snap / Smooth toggle underneath */
+.mos-flex-footer {
+  width: min(1440px, 100%);
+  margin: -4px auto 0;
+  padding-inline: clamp(20px, 4.6vw, 76px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.mos-flex-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  text-align: center;
+}
+
+.mos-flex-specialist {
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: #f4f3ef;
+}
+
+.mos-flex-counter {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 243, 239, 0.56);
+}
+
+/* Recessed machined hardware switch housing — slim visual profile with full 44px touch targets */
+.mos-flex-mode-toggle {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(74px, 1fr));
+  align-items: center;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid rgba(244, 243, 239, 0.13);
+  background: #0b0c0f;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.85),
+    inset 0 1px 1px rgba(0, 0, 0, 0.7),
+    0 1px 0 rgba(244, 243, 239, 0.07);
+}
+
+/* Raised tactile physical keycap slider that glides & depresses like a real machined switch */
+.mos-flex-mode-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 5px;
+  background: linear-gradient(180deg, #faf9f6 0%, #e5e3db 100%);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(9, 9, 11, 0.14),
+    0 2px 5px rgba(0, 0, 0, 0.65),
+    0 1px 1px rgba(0, 0, 0, 0.5);
+  transform: translate3d(0, 0, 0);
+  pointer-events: none;
+  transition:
+    transform 210ms var(--ease-out),
+    box-shadow 140ms var(--ease-out);
+}
+
+.mos-flex-mode-toggle[data-mode='smooth'] .mos-flex-mode-thumb {
+  transform: translate3d(100%, 0, 0);
+}
+
+/* Physical depression when pressing either side of the switch (fast compress, crisp release) */
+.mos-flex-mode-toggle:has(.mos-flex-mode-btn:active) .mos-flex-mode-thumb {
+  transition:
+    transform 70ms var(--ease-out),
+    box-shadow 70ms var(--ease-out);
+  box-shadow:
+    inset 0 2px 3px rgba(0, 0, 0, 0.22),
+    0 0 0 rgba(0, 0, 0, 0);
+}
+
+.mos-flex-mode-toggle[data-mode='snap']:has(.mos-flex-mode-btn:active) .mos-flex-mode-thumb {
+  transform: translate3d(0, 1.5px, 0) scale(0.965);
+}
+
+.mos-flex-mode-toggle[data-mode='smooth']:has(.mos-flex-mode-btn:active) .mos-flex-mode-thumb {
+  transform: translate3d(100%, 1.5px, 0) scale(0.965);
+}
+
+.marketing-page .mos-flex-mode-btn,
+.mos-flex-mode-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(244, 243, 239, 0.62);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    color 160ms var(--ease-out),
+    transform 150ms var(--ease-out);
+}
+
+/* Enlarged invisible 44px touch target around the slim 28px physical button */
+.mos-flex-mode-btn::after {
+  content: '';
+  position: absolute;
+  inset: -8px -2px;
+}
+
+.marketing-page .mos-flex-mode-btn.is-active,
+.mos-flex-mode-btn.is-active {
+  color: #09090b;
+}
+
+.marketing-page .mos-flex-mode-btn:active,
+.mos-flex-mode-btn:active {
+  transform: translateY(1.5px) scale(0.96);
+  transition: transform 70ms var(--ease-out), color 120ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .marketing-page .mos-flex-mode-btn:not(.is-active):hover,
+  .mos-flex-mode-btn:not(.is-active):hover {
+    color: #f4f3ef;
+  }
+}
+
+.mos-flex-mode-btn:focus-visible {
+  outline: 2px solid #ff5a37;
+  outline-offset: 2px;
+}
+
+/* Accessible static CSS scroll-snap fallback */
+.mos-flex-stage.is-fallback {
+  height: auto;
+  cursor: default;
+  padding-inline: clamp(20px, 4.6vw, 76px);
+}
+
+.mos-flex-fallback-strip {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding-block: 12px;
+}
+
+.mos-flex-fallback-card {
+  flex: 0 0 clamp(240px, 32vw, 340px);
+  aspect-ratio: 5 / 4;
+  scroll-snap-align: center;
+  position: relative;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(244, 243, 239, 0.18);
+  background: #131418;
+  padding: 0;
+  cursor: pointer;
+  transition: border-color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.mos-flex-fallback-card:active {
+  transform: scale(0.97);
+}
+
+.mos-flex-fallback-card.is-active {
+  border-color: #ff5a37;
+}
+
+.mos-flex-fallback-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mos-flex-fallback-meta {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #f4f3ef;
+  background: rgba(9, 9, 11, 0.78);
+  padding: 4px 8px;
+  border-radius: 3px;
+}
+
+@media (max-width: 860px) {
+  .mos-flex-stage {
+    height: clamp(360px, 52svh, 480px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mos-flex-mode-thumb {
+    transition: none;
+  }
+  .mos-flex-mode-btn:active,
+  .mos-flex-fallback-card:active {
+    transform: none;
+  }
+  .mos-flex-mode-toggle[data-mode='snap']:has(.mos-flex-mode-btn:active) .mos-flex-mode-thumb {
+    transform: translate3d(0, 0, 0);
+  }
+  .mos-flex-mode-toggle[data-mode='smooth']:has(.mos-flex-mode-btn:active) .mos-flex-mode-thumb {
+    transform: translate3d(100%, 0, 0);
+  }
+}
