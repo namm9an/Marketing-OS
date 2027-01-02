@@ -1,0 +1,255 @@
+/* Reel-Driven Signature Footer (`@kopp` Reel Dhlw6kyh3nn)
+ * Stage 1: Solid opaque obsidian lifting curtain (lassie.ai #4 logo reveal)
+ * Stage 2: Sticky obsidian vault holding colossal interactive particle `ASSAY` wordmark (#3 + #6)
+ * Strictly `#09090b` + `--mos-blueprint-grain`, `#050507` vault, Roundo + Erode, `#ff5a37` accent. */
+.mos-footer {
+  position: relative;
+  z-index: 6;
+  isolation: isolate;
+  width: 100%;
+  background: #050507;
+  color: var(--mos-ink, #f4f3ef);
+}
+
+/* Solid opaque curtain — min-height MUST exceed vault height so vault stays 100% hidden until lift */
+.mos-footer-curtain {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  min-height: clamp(380px, 50svh, 480px);
+  padding: clamp(64px, 8svh, 96px) var(--grid-margin, 72px) clamp(28px, 3.6svh, 40px);
+  background-color: #09090b;
+  background-image: var(--mos-blueprint-grain);
+  background-size: 240px 240px;
+  border-top: 1px solid rgba(244, 243, 239, 0.14);
+  border-bottom: 1px solid rgba(244, 243, 239, 0.14);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.88);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(48px, 6svh, 72px);
+}
+
+.mos-footer-main {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols, 12), minmax(0, 1fr));
+  gap: var(--grid-gap, 24px);
+  align-items: start;
+}
+
+.mos-footer-statement {
+  grid-column: 1 / span 6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 28px;
+}
+
+.mos-footer-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.15rem, 3.6vw, 3.5rem);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+  color: #f4f3ef;
+  max-width: 16ch;
+  text-wrap: balance;
+}
+
+/* Prefix with .marketing-page to beat foundation.css `a { color: inherit }` */
+.marketing-page .mos-footer-btn,
+.mos-footer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 28px;
+  border-radius: 999px;
+  border: 1px solid #f4f3ef;
+  background: #f4f3ef;
+  color: #09090b;
+  font-family: var(--font-display);
+  font-size: var(--type-body, 1rem);
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    transform var(--mi-duration, 150ms) var(--mi-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color var(--mi-duration, 150ms) var(--mi-ease),
+    border-color var(--mi-duration, 150ms) var(--mi-ease),
+    color var(--mi-duration, 150ms) var(--mi-ease);
+}
+
+.marketing-page .mos-footer-btn svg,
+.mos-footer-btn svg {
+  color: #09090b;
+  transition: transform var(--mi-duration, 150ms) var(--mi-ease);
+}
+
+.marketing-page .mos-footer-btn:hover,
+.mos-footer-btn:hover {
+  background: #ff5a37;
+  border-color: #ff5a37;
+  color: #ffffff;
+}
+
+.marketing-page .mos-footer-btn:hover svg,
+.mos-footer-btn:hover svg {
+  color: #ffffff;
+  transform: translate(2px, -2px);
+}
+
+.marketing-page .mos-footer-btn:active,
+.mos-footer-btn:active {
+  transform: scale(0.97);
+}
+
+/* Airy Right-Side 2-Group Link Lists */
+.mos-footer-links {
+  grid-column: 8 / span 5;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--grid-gap, 24px);
+  padding-top: 6px;
+}
+
+.mos-footer-links nav {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.mos-footer-list-head {
+  font-family: var(--font-mono);
+  font-size: var(--type-label, 0.75rem);
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(244, 243, 239, 0.56);
+}
+
+.mos-footer-links ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.marketing-page .mos-footer-links a,
+.mos-footer-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-sans);
+  font-size: var(--type-body, 1rem);
+  color: #a19e96;
+  text-decoration: none;
+  transition: color var(--mi-duration, 150ms) var(--mi-ease);
+}
+
+.marketing-page .mos-footer-links a:hover,
+.mos-footer-links a:hover {
+  color: #f4f3ef;
+}
+
+.marketing-page .mos-footer-btn:focus-visible,
+.marketing-page .mos-footer-links a:focus-visible {
+  outline: 2px solid #ff5a37;
+  outline-offset: 3px;
+}
+
+.mos-footer-meta {
+  padding-top: 22px;
+  border-top: 1px solid rgba(244, 243, 239, 0.12);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  font-family: var(--font-mono);
+  font-size: var(--type-label, 0.75rem);
+  letter-spacing: 0.06em;
+  color: rgba(244, 243, 239, 0.56);
+}
+
+/* Stage 2: Sticky Obsidian Vault Revealing Interactive Particle `ASSAY` Wordmark */
+.mos-footer-vault {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  width: 100%;
+  height: clamp(240px, 34svh, 340px);
+  background: #050507;
+  overflow: hidden;
+  cursor: crosshair;
+}
+
+.mos-footer-vault-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.mos-footer-particle-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.mos-footer-vault-static {
+  display: none;
+  font-family: var(--font-display);
+  font-size: clamp(5rem, 23vw, 20rem);
+  font-weight: 700;
+  line-height: 0.85;
+  letter-spacing: -0.04em;
+  color: rgba(244, 243, 239, 0.82);
+  user-select: none;
+}
+
+/* Responsive Tablet & Mobile */
+@media (max-width: 960px) {
+  .mos-footer-statement,
+  .mos-footer-links {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 767px) {
+  .mos-footer-vault {
+    position: relative;
+    height: auto;
+    padding: 40px 16px 32px;
+  }
+
+  .mos-footer-particle-canvas {
+    display: none;
+  }
+
+  .mos-footer-vault-static {
+    display: block;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mos-footer-vault {
+    position: relative;
+    height: auto;
+    padding: 40px 16px 32px;
+  }
+
+  .mos-footer-particle-canvas {
+    display: none;
+  }
+
+  .mos-footer-vault-static {
+    display: block;
+  }
+}
