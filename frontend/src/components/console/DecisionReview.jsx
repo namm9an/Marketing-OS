@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiJson } from '../../lib/api';
 
-export default function DecisionReview({ decisionId, onUpdated }) {
+export default function DecisionReview({ decisionId, userRole = null, onUpdated }) {
   const [record, setRecord] = useState(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState(null);
   const [reason, setReason] = useState('');
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
+  const reviewForbidden = userRole === 'viewer' || userRole === 'operator';
 
   useEffect(() => {
     const version = ++generation.current;
@@ -29,7 +30,7 @@ export default function DecisionReview({ decisionId, onUpdated }) {
 
   const current = record?.id === decisionId ? record : null;
   const review = async (status) => {
-    if (busy || !current) return;
+    if (busy || !current || reviewForbidden) return;
     const version = generation.current;
     setBusy(true);
     setError(null);
@@ -59,15 +60,20 @@ export default function DecisionReview({ decisionId, onUpdated }) {
       {error && <p role="alert">{error}</p>}
       {!current && !busy && <button onClick={() => setReload((n) => n + 1)}>Retry loading review</button>}
       {current && <>
+        {reviewForbidden && (
+          <p className="text-[11px] text-[#44403C]">
+            Only cmo_reviewer or admin roles can approve or reject decisions.
+          </p>
+        )}
         <label className="block space-y-1">
           <span>Review reason (optional)</span>
           <textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={4000}
-            disabled={busy} rows={2} className="block border border-[#D4D1C7] rounded p-2 w-full" />
+            disabled={busy || reviewForbidden} rows={2} className="block border border-[#D4D1C7] rounded p-2 w-full" />
         </label>
         <div className="flex flex-wrap gap-2">
-          <button onClick={() => review('approved')} disabled={busy || current.review_status === 'approved'}
+          <button onClick={() => review('approved')} disabled={busy || reviewForbidden || current.review_status === 'approved'}
             className="px-3 py-2 rounded border border-[#D4D1C7] disabled:opacity-50">Approve decision</button>
-          <button onClick={() => review('rejected')} disabled={busy || current.review_status === 'rejected'}
+          <button onClick={() => review('rejected')} disabled={busy || reviewForbidden || current.review_status === 'rejected'}
             className="px-3 py-2 rounded border border-[#D4D1C7] disabled:opacity-50">Reject decision</button>
           {busy && <span>Saving review…</span>}
         </div>

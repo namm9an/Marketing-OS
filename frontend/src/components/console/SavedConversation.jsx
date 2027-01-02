@@ -1,7 +1,12 @@
 import React from 'react';
 import { adaptWorkflow } from '../../lib/presentation';
+import ContentDeliverableView from './ContentDeliverableView';
 
 export default function SavedConversation({ data }) {
+  if (data.workflow_type === 'social_content' && data.result_available && data.deliverable) {
+    return <ContentDeliverableView data={data} />;
+  }
+
   const view = adaptWorkflow(data.workflow_type, data, { request: { goal: data.goalStatement }, reviewRow: data.decision });
   return (
     <section aria-label="Saved result" className="bg-white border border-[#E7E2D8] rounded-xl p-5 space-y-3">

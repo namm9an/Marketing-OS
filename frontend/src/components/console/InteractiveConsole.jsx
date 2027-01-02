@@ -2,12 +2,18 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Sparkles, Copy, Check, FileText, AlertCircle, LogOut,
   History, Database, User, Lock, ArrowRight,
-  Eye, EyeOff, Menu, X, ShieldCheck, Network, Printer, RefreshCw, MessageSquare
+  Eye, EyeOff, Menu, X, ShieldCheck, Network, Printer, RefreshCw, MessageSquare,
+  PenTool, Plug, Building2, AlertTriangle, KeyRound, Users,
 } from 'lucide-react';
 import CompetitorNetwork from '../CompetitorNetwork';
 import ChatPanel from '../ChatPanel';
 import SavedConversation from './SavedConversation';
 import DecisionReview from './DecisionReview';
+import ContentStudio from './ContentStudio';
+import ContentDeliverableView from './ContentDeliverableView';
+import IntegrationsPanel from './IntegrationsPanel';
+import AccountPanel from './AccountPanel';
+import UsersAdminPanel from './UsersAdminPanel';
 import { restoreSavedDecision, newRunRecord } from '../../lib/savedDecisions';
 import { apiJson, csrfHeaders } from '../../lib/api';
 import { AGENTS } from '../../lib/agents';
@@ -34,9 +40,23 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
   const [authChecking, setAuthChecking] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [username, setUsername] = useState('');
+  const [role, setRole] = useState(null);
+  const [tenantId, setTenantId] = useState(null);
+  const [organization, setOrganization] = useState('');
+  const [industry, setIndustry] = useState('');
   const [loginUser, setLoginUser] = useState('');
   const [loginPwd, setLoginPwd] = useState('');
+  const [loginTenant, setLoginTenant] = useState('');
   const [loginError, setLoginError] = useState(null);
+  const [authNotice, setAuthNotice] = useState(null);
+  const [authMode, setAuthMode] = useState('login');
+  const [resetToken, setResetToken] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryUser, setRecoveryUser] = useState('');
+  const [recoveryTenant, setRecoveryTenant] = useState('');
+  const [newRecoveryPwd, setNewRecoveryPwd] = useState('');
+  const [confirmRecoveryPwd, setConfirmRecoveryPwd] = useState('');
+  const [showRecoveryPwd, setShowRecoveryPwd] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [activeTab, setActiveTab] = useState('workbench');
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
@@ -46,9 +66,16 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
   const [error, setError] = useState(null);
   const [currentData, setCurrentData] = useState(null);
   const [history, setHistory] = useState([]);
+  const [historyTotal, setHistoryTotal] = useState(null);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
+  const [historyNextOffset, setHistoryNextOffset] = useState(null);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(null);
   const [historyVersion, setHistoryVersion] = useState(0);
+  const canExecute = !role || role !== 'viewer';
+  const canReview = !role || role === 'cmo_reviewer' || role === 'admin';
+  const isAdmin = role === 'admin';
   const [copied, setCopied] = useState(false);
   const [network, setNetwork] = useState(null);
   const [networkVersion, setNetworkVersion] = useState(0);
@@ -96,6 +123,10 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
         if (!pending.isCurrent()) return;
         setAuthenticated(Boolean(data.authenticated));
         setUsername(data.username || '');
+        setRole(data.role || null);
+        setTenantId(data.tenant_id || null);
+        setOrganization(data.organization || '');
+        setIndustry(data.industry || '');
       })
       .catch((err) => { if (pending.isCurrent() && err.name !== 'AbortError') setLoginError(err.message); })
       .finally(() => { if (pending.isCurrent()) setAuthChecking(false); });
@@ -109,12 +140,37 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
     setHistoryError(null);
     apiJson('/api/history', { signal: pending.signal })
       .then((data) => {
-        if (pending.isCurrent()) setHistory(data.history.map(restoreSavedDecision));
+        if (!pending.isCurrent()) return;
+        setHistory(Array.isArray(data.history) ? data.history.map(restoreSavedDecision) : []);
+        setHistoryTotal(typeof data.total === 'number' ? data.total : null);
+        setHistoryHasMore(Boolean(data.has_more));
+        setHistoryNextOffset(typeof data.next_offset === 'number' ? data.next_offset : null);
       })
       .catch((err) => { if (pending.isCurrent() && err.name !== 'AbortError') setHistoryError(err.message); })
       .finally(() => { if (pending.isCurrent()) setHistoryLoading(false); });
     return historyRequest.cancel;
   }, [authenticated, historyVersion, historyRequest]);
+
+  const loadMoreHistory = async () => {
+    if (historyLoadingMore || !historyHasMore || historyNextOffset === null) return;
+    setHistoryLoadingMore(true);
+    setHistoryError(null);
+    try {
+      const data = await apiJson(`/api/history?limit=50&offset=${historyNextOffset}`);
+      const incoming = Array.isArray(data.history) ? data.history.map(restoreSavedDecision) : [];
+      setHistory((prev) => {
+        const seen = new Set(prev.map((item) => item.decision.id));
+        return [...prev, ...incoming.filter((item) => !seen.has(item.decision.id))];
+      });
+      setHistoryTotal(typeof data.total === 'number' ? data.total : null);
+      setHistoryHasMore(Boolean(data.has_more));
+      setHistoryNextOffset(typeof data.next_offset === 'number' ? data.next_offset : null);
+    } catch (err) {
+      setHistoryError(err.message);
+    } finally {
+      setHistoryLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (!authenticated || activeTab !== 'digest' || network) return;
@@ -162,8 +218,8 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
         const full = restoreSavedDecision(data.decision);
         setCurrentData(full);
         setHistory((previous) => previous.map((item) => item.decision.id === full.decision.id ? full : item));
-        const loadedAgent = AGENTS.find(({ id }) => full.decision.reasoning_source?.startsWith(`langgraph:${id}:`));
-        if (full.workflow_type === 'run' && loadedAgent) setSelectedAgent(loadedAgent.id);
+        const agentMatch = AGENTS.find(({ id }) => full.decision.reasoning_source?.startsWith(`langgraph:${id}:`));
+        if (full.workflow_type === 'run' && agentMatch) setSelectedAgent(agentMatch.id);
       })
       .catch((err) => {
         if (pending.isCurrent() && err.name !== 'AbortError') setError(err.message);
@@ -173,21 +229,175 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
       });
   };
 
+  const clearSensitiveAuthFields = () => {
+    setLoginPwd('');
+    setResetToken('');
+    setRecoveryCode('');
+    setNewRecoveryPwd('');
+    setConfirmRecoveryPwd('');
+    setShowPassword(false);
+    setShowRecoveryPwd(false);
+  };
+
+  const resetWorkspaceState = () => {
+    runRequest.cancel();
+    digestRequest.cancel();
+    historyRequest.cancel();
+    networkRequest.cancel();
+    setLoading(false);
+    setDigestLoading(false);
+    setAuthenticated(false);
+    setCurrentData(null);
+    setHistory([]);
+    setHistoryTotal(null);
+    setHistoryHasMore(false);
+    setHistoryNextOffset(null);
+    setHistoryError(null);
+    setNetwork(null);
+    setNetworkError(null);
+    setDigest(null);
+    setDigestError(null);
+    setSelectedAgent('branding');
+    setActiveTab('workbench');
+    setGoal('');
+    clearSensitiveAuthFields();
+    setLoginUser('');
+    setLoginTenant('');
+    setRecoveryUser('');
+    setRecoveryTenant('');
+    setUsername('');
+    setRole(null);
+    setTenantId(null);
+    setOrganization('');
+    setIndustry('');
+    setCopied(false);
+  };
+
+  const switchAuthMode = (nextMode) => {
+    setAuthMode(nextMode);
+    setLoginError(null);
+    setAuthNotice(null);
+    clearSensitiveAuthFields();
+  };
+
+  const handleSessionExpired = (message = 'Your session expired. Sign in again.') => {
+    resetWorkspaceState();
+    setError(null);
+    setLoginError(null);
+    setAuthMode('login');
+    setAuthNotice(message);
+  };
+
   const handleLogin = async (e) => {
     e.preventDefault();
     if (authBusy) return;
     const pending = authRequest.begin();
     setLoginError(null);
+    setAuthNotice(null);
     setAuthBusy(true);
     try {
+      const body = { username: loginUser, password: loginPwd };
+      if (loginTenant.trim()) body.tenant = loginTenant.trim();
       const data = await apiJson('/api/login', { method: 'POST', signal: pending.signal,
-        body: JSON.stringify({ username: loginUser, password: loginPwd }) });
+        body: JSON.stringify(body) });
       if (!pending.isCurrent()) return;
       setAuthenticated(true);
       setUsername(data.username || loginUser);
-      setLoginPwd('');
+      setRole(data.role || null);
+      setTenantId(data.tenant_id || null);
+      setOrganization(data.organization || '');
+      setIndustry(data.industry || '');
+      clearSensitiveAuthFields();
     } catch (err) {
-      if (pending.isCurrent() && err.name !== 'AbortError') setLoginError(err.message);
+      if (pending.isCurrent() && err.name !== 'AbortError') {
+        const waitNote = err.status === 429 && err.retryAfter
+          ? ` Please wait ${err.retryAfter} seconds before trying again.`
+          : '';
+        setLoginError(`${err.message}${waitNote}`);
+      }
+    } finally {
+      if (pending.isCurrent()) setAuthBusy(false);
+    }
+  };
+
+  const handleResetConfirm = async (e) => {
+    e.preventDefault();
+    if (authBusy) return;
+    setLoginError(null);
+    setAuthNotice(null);
+    if (newRecoveryPwd !== confirmRecoveryPwd) {
+      setLoginError('New passwords do not match.');
+      return;
+    }
+    const pending = authRequest.begin();
+    setAuthBusy(true);
+    try {
+      await apiJson('/api/v1/auth/password-reset/confirm', {
+        method: 'POST',
+        signal: pending.signal,
+        body: JSON.stringify({
+          token: resetToken.trim(),
+          new_password: newRecoveryPwd,
+        }),
+      });
+      if (!pending.isCurrent()) return;
+      clearSensitiveAuthFields();
+      setAuthMode('login');
+      setAuthNotice('Password reset complete. Sign in with your new password.');
+    } catch (err) {
+      if (pending.isCurrent() && err.name !== 'AbortError') {
+        const waitNote = err.status === 429 && err.retryAfter
+          ? ` Please wait ${err.retryAfter} seconds before trying again.`
+          : '';
+        setLoginError(`${err.message}${waitNote}`);
+      }
+    } finally {
+      if (pending.isCurrent()) setAuthBusy(false);
+    }
+  };
+
+  const handleAccountRecover = async (e) => {
+    e.preventDefault();
+    if (authBusy) return;
+    setLoginError(null);
+    setAuthNotice(null);
+    if (newRecoveryPwd !== confirmRecoveryPwd) {
+      setLoginError('New passwords do not match.');
+      return;
+    }
+    const cleanUser = recoveryUser.trim();
+    const cleanTenant = recoveryTenant.trim();
+    const payload = {
+      username: cleanUser,
+      recovery_code: recoveryCode.trim(),
+      new_password: newRecoveryPwd,
+    };
+    if (cleanTenant) payload.tenant = cleanTenant;
+    const pending = authRequest.begin();
+    setAuthBusy(true);
+    try {
+      const data = await apiJson('/api/v1/auth/recover', {
+        method: 'POST',
+        signal: pending.signal,
+        body: JSON.stringify(payload),
+      });
+      if (!pending.isCurrent()) return;
+      const rem = typeof data?.remaining_recovery_codes === 'number' ? data.remaining_recovery_codes : 0;
+      const regenNote = rem === 0 ? ' Generate fresh recovery codes after signing in.' : '';
+      clearSensitiveAuthFields();
+      setLoginUser(cleanUser);
+      setLoginTenant(cleanTenant);
+      setAuthMode('login');
+      setAuthNotice(
+        `Account recovered. ${rem} recovery code${rem === 1 ? '' : 's'} remaining.${regenNote} Sign in with your new password.`
+      );
+    } catch (err) {
+      if (pending.isCurrent() && err.name !== 'AbortError') {
+        const waitNote = err.status === 429 && err.retryAfter
+          ? ` Please wait ${err.retryAfter} seconds before trying again.`
+          : '';
+        setLoginError(`${err.message}${waitNote}`);
+      }
     } finally {
       if (pending.isCurrent()) setAuthBusy(false);
     }
@@ -207,22 +417,10 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
     try {
       await apiJson('/api/logout', { method: 'POST', signal: pending.signal });
       if (!pending.isCurrent()) return;
-      setAuthenticated(false);
-      setCurrentData(null);
-      setHistory([]);
-      setHistoryError(null);
-      setNetwork(null);
-      setNetworkError(null);
-      setDigest(null);
-      setDigestError(null);
-      setSelectedAgent('branding');
-      setActiveTab('workbench');
-      setGoal('');
-      setLoginPwd('');
-      setLoginUser('');
-      setUsername('');
-      setShowPassword(false);
-      setCopied(false);
+      resetWorkspaceState();
+      setAuthMode('login');
+      setAuthNotice(null);
+      setLoginError(null);
     } catch (err) {
       if (pending.isCurrent() && err.name !== 'AbortError') setError(`Sign out failed: ${err.message}`);
     } finally {
@@ -232,7 +430,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
-    if (loading) return;
+    if (loading || !canExecute) return;
     if (!goal.trim()) { setError('Enter a business goal.'); return; }
     const submittedGoal = goal.trim();
     const pending = runRequest.begin();
@@ -255,7 +453,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
   };
 
   const runDigest = async () => {
-    if (digestLoading) return;
+    if (digestLoading || !canExecute) return;
     const pending = digestRequest.begin();
     setDigestLoading(true);
     setDigestError(null);
@@ -288,7 +486,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
     try {
       const res = await fetch('/api/export/markdown', { method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...csrfHeaders() },
-        body: JSON.stringify({ ...currentData, decision_id: currentData.decision?.id }) });
+        body: JSON.stringify({ decision_id: currentData.decision?.id }) });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.message || data.error || `Export failed (${res.status})`);
@@ -307,7 +505,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
   if (authChecking) {
     return (
       <div className="bg-[#FBF9F5] min-h-screen flex items-center justify-center text-xs text-[#44403C]">
-        Loading Marketing Helper...
+        Loading Assay...
       </div>
     );
   }
@@ -324,7 +522,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
                 Governed Intelligence Workbench
               </span>
               <h1 className="text-xl font-display font-bold tracking-tight text-[#111315]">
-                Marketing Helper
+                Assay
               </h1>
             </div>
             {onBackToCaseStudy && (
@@ -345,70 +543,308 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
             </div>
 
             <div className="p-6 space-y-5">
+              <div role="tablist" aria-label="Authentication mode" className="grid grid-cols-3 border border-[#D4D1C7] bg-[#F6F5F1] text-[11px] font-mono">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'login'}
+                  onClick={() => switchAuthMode('login')}
+                  className={`py-2 px-2 font-medium transition-colors cursor-pointer ${
+                    authMode === 'login' ? 'bg-[#111315] text-[#FFFFFF]' : 'text-[#4A505C] hover:text-[#111315]'
+                  }`}
+                >
+                  Sign in
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'reset'}
+                  onClick={() => switchAuthMode('reset')}
+                  className={`py-2 px-2 font-medium border-x border-[#D4D1C7] transition-colors cursor-pointer ${
+                    authMode === 'reset' ? 'bg-[#111315] text-[#FFFFFF]' : 'text-[#4A505C] hover:text-[#111315]'
+                  }`}
+                >
+                  Reset token
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'recover'}
+                  onClick={() => switchAuthMode('recover')}
+                  className={`py-2 px-2 font-medium transition-colors cursor-pointer ${
+                    authMode === 'recover' ? 'bg-[#111315] text-[#FFFFFF]' : 'text-[#4A505C] hover:text-[#111315]'
+                  }`}
+                >
+                  Recovery code
+                </button>
+              </div>
+
+              {authNotice && (
+                <div role="status" className="p-3 bg-[#ECFDF5] border border-[#047857]/30 text-[#065F46] text-xs font-mono flex items-start gap-2">
+                  <Check className="w-4 h-4 text-[#047857] shrink-0 mt-0.5" />
+                  <span>{authNotice}</span>
+                </div>
+              )}
+
               {loginError && (
-                <div role="alert" className="p-3 bg-[#FEF2F2] border border-[#B91C1C]/30 text-[#991B1B] text-xs font-mono flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-[#B91C1C] shrink-0" />
+                <div role="alert" className="p-3 bg-[#FEF2F2] border border-[#B91C1C]/30 text-[#991B1B] text-xs font-mono flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-[#B91C1C] shrink-0 mt-0.5" />
                   <span>{loginError}</span>
                 </div>
               )}
 
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="operator-username" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
-                    Operator Username
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#4A505C]" />
+              {authMode === 'login' && (
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="operator-username" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Operator Username
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#4A505C]" />
+                      <input
+                        id="operator-username" autoComplete="username"
+                        type="text"
+                        value={loginUser}
+                        onChange={(e) => setLoginUser(e.target.value)}
+                        required
+                        autoFocus
+                        className="w-full pl-9 pr-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                        placeholder="admin"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="operator-password" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Access Password
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#4A505C]" />
+                      <input
+                        id="operator-password" autoComplete="current-password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={loginPwd}
+                        onChange={(e) => setLoginPwd(e.target.value)}
+                        required
+                        className="w-full pl-9 pr-10 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                        placeholder="••••••••"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        onClick={() => setShowPassword(!showPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4A505C] hover:text-[#111315] transition-colors p-0.5 cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="operator-tenant" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Workspace / Tenant (optional)
+                    </label>
+                    <div className="relative">
+                      <Building2 className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#4A505C]" />
+                      <input
+                        id="operator-tenant"
+                        type="text"
+                        value={loginTenant}
+                        onChange={(e) => setLoginTenant(e.target.value)}
+                        className="w-full pl-9 pr-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                        placeholder="default"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit" disabled={authBusy}
+                    className="w-full mt-2 py-2.5 px-4 bg-[#111315] hover:bg-[#2563EB] text-[#FFFFFF] font-mono font-medium text-xs transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                  >
+                    <Lock size={12} strokeWidth={2} />
+                    <span>{authBusy ? "Authenticating…" : "Authenticate Operator"}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              )}
+
+              {authMode === 'reset' && (
+                <form onSubmit={handleResetConfirm} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="reset-token-input" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Reset Token
+                    </label>
                     <input
-                      id="operator-username" autoComplete="username"
+                      id="reset-token-input"
                       type="text"
-                      value={loginUser}
-                      onChange={(e) => setLoginUser(e.target.value)}
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
                       required
                       autoFocus
-                      className="w-full pl-9 pr-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
-                      placeholder="admin"
+                      className="w-full px-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                      placeholder="assay_rst_..."
                     />
                   </div>
-                </div>
 
-                <div className="space-y-1.5">
-                  <label htmlFor="operator-password" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
-                    Access Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#4A505C]" />
+                  <div className="space-y-1.5">
+                    <label htmlFor="reset-new-password" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="reset-new-password"
+                        autoComplete="new-password"
+                        type={showRecoveryPwd ? 'text' : 'password'}
+                        value={newRecoveryPwd}
+                        onChange={(e) => setNewRecoveryPwd(e.target.value)}
+                        required
+                        className="w-full pl-3.5 pr-10 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                        placeholder="Minimum 12 characters"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showRecoveryPwd ? "Hide new password" : "Show new password"}
+                        onClick={() => setShowRecoveryPwd(!showRecoveryPwd)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4A505C] hover:text-[#111315] p-0.5 cursor-pointer"
+                      >
+                        {showRecoveryPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="reset-confirm-password" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Confirm New Password
+                    </label>
                     <input
-                      id="operator-password" autoComplete="current-password"
-                      type={showPassword ? 'text' : 'password'}
-                      value={loginPwd}
-                      onChange={(e) => setLoginPwd(e.target.value)}
+                      id="reset-confirm-password"
+                      autoComplete="new-password"
+                      type={showRecoveryPwd ? 'text' : 'password'}
+                      value={confirmRecoveryPwd}
+                      onChange={(e) => setConfirmRecoveryPwd(e.target.value)}
                       required
-                      className="w-full pl-9 pr-10 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
-                      placeholder="••••••••"
+                      className="w-full px-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                      placeholder="Re-enter new password"
                     />
-                    <button
-                      type="button"
-                      aria-label={showPassword ? "Hide password" : "Show password"}
-                      onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4A505C] hover:text-[#111315] transition-colors p-0.5 cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
                   </div>
-                </div>
 
-                <button
-                  type="submit" disabled={authBusy}
-                  className="w-full mt-2 py-2.5 px-4 bg-[#111315] hover:bg-[#2563EB] text-[#FFFFFF] font-mono font-medium text-xs transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
-                >
-                  <Lock size={12} strokeWidth={2} />
-                  <span>{authBusy ? "Authenticating…" : "Authenticate Operator"}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </form>
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full mt-2 py-2.5 px-4 bg-[#111315] hover:bg-[#2563EB] text-[#FFFFFF] font-mono font-medium text-xs transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                  >
+                    <KeyRound size={12} strokeWidth={2} />
+                    <span>{authBusy ? "Resetting…" : "Reset Password"}</span>
+                  </button>
+                </form>
+              )}
 
-              <p className="text-xs text-[#4A505C]">Use the operator credentials configured for this server.</p>
+              {authMode === 'recover' && (
+                <form onSubmit={handleAccountRecover} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="recover-username" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Username
+                    </label>
+                    <input
+                      id="recover-username"
+                      autoComplete="username"
+                      type="text"
+                      value={recoveryUser}
+                      onChange={(e) => setRecoveryUser(e.target.value)}
+                      required
+                      autoFocus
+                      className="w-full px-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                      placeholder="operator"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="recover-code" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Recovery Code
+                    </label>
+                    <input
+                      id="recover-code"
+                      type="text"
+                      value={recoveryCode}
+                      onChange={(e) => setRecoveryCode(e.target.value)}
+                      required
+                      className="w-full px-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                      placeholder="assay_rc_XXXX-XXXX-XXXX-XXXX"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="recover-tenant" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Workspace / Tenant (optional)
+                    </label>
+                    <input
+                      id="recover-tenant"
+                      type="text"
+                      value={recoveryTenant}
+                      onChange={(e) => setRecoveryTenant(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                      placeholder="default"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="recover-new-password" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      New Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="recover-new-password"
+                        autoComplete="new-password"
+                        type={showRecoveryPwd ? 'text' : 'password'}
+                        value={newRecoveryPwd}
+                        onChange={(e) => setNewRecoveryPwd(e.target.value)}
+                        required
+                        className="w-full pl-3.5 pr-10 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                        placeholder="Minimum 12 characters"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showRecoveryPwd ? "Hide new password" : "Show new password"}
+                        onClick={() => setShowRecoveryPwd(!showRecoveryPwd)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4A505C] hover:text-[#111315] p-0.5 cursor-pointer"
+                      >
+                        {showRecoveryPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="recover-confirm-password" className="block text-xs font-mono uppercase tracking-wider text-[#4A505C]">
+                      Confirm New Password
+                    </label>
+                    <input
+                      id="recover-confirm-password"
+                      autoComplete="new-password"
+                      type={showRecoveryPwd ? 'text' : 'password'}
+                      value={confirmRecoveryPwd}
+                      onChange={(e) => setConfirmRecoveryPwd(e.target.value)}
+                      required
+                      className="w-full px-3.5 py-2.5 bg-[#FFFFFF] border border-[#D4D1C7] text-xs text-[#111315] font-mono placeholder-[#A0A6B2] focus:outline-none focus:border-[#111315] transition-colors"
+                      placeholder="Re-enter new password"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={authBusy}
+                    className="w-full mt-2 py-2.5 px-4 bg-[#111315] hover:bg-[#2563EB] text-[#FFFFFF] font-mono font-medium text-xs transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                  >
+                    <KeyRound size={12} strokeWidth={2} />
+                    <span>{authBusy ? "Recovering…" : "Recover Account"}</span>
+                  </button>
+                </form>
+              )}
+
+              <p className="text-xs text-[#4A505C]">
+                {authMode === 'login'
+                  ? 'Use the operator credentials configured for this server.'
+                  : 'Minimum 12 characters. Spaces are preserved exactly as entered.'}
+              </p>
             </div>
           </div>
 
@@ -440,11 +876,11 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
           <div className="flex items-center justify-between">
             {sidebarOpen ? (
               <div className="flex items-center gap-2.5">
-                <span className="font-bold text-base tracking-tight text-[#1C1917]">Marketing Helper</span>
+                <span className="font-bold text-base tracking-tight text-[#1C1917]">Assay</span>
                 <span className="text-[10px] font-mono text-[#44403C] border border-[#E0DACE] px-1.5 py-0.5 rounded bg-[#F2EEE7]">v1.0</span>
               </div>
             ) : (
-              <span className="font-bold text-lg text-[#44403C] mx-auto">M</span>
+              <span className="font-bold text-lg text-[#44403C] mx-auto">A</span>
             )}
             <button
               aria-label={narrowViewport ? 'Close navigation' : 'Toggle sidebar'}
@@ -468,6 +904,18 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
             >
               <Sparkles className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Workbench</span>}
+            </button>
+
+            <button
+              aria-label="Content Studio" onClick={() => selectTab('studio')}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+                activeTab === 'studio'
+                  ? 'bg-[#1C1917] text-white shadow-xs'
+                  : 'text-[#44403C] hover:bg-[#F2EEE7] hover:text-[#1C1917]'
+              }`}
+            >
+              <PenTool className="w-4 h-4 shrink-0" />
+              {sidebarOpen && <span>Content Studio</span>}
             </button>
 
             <button
@@ -524,6 +972,44 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
               <Database className="w-4 h-4 shrink-0" />
               {sidebarOpen && <span>Knowledge Base</span>}
             </button>
+
+            <button
+              aria-label="API & Integrations" onClick={() => selectTab('integrations')}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+                activeTab === 'integrations'
+                  ? 'bg-[#1C1917] text-white shadow-xs'
+                  : 'text-[#44403C] hover:bg-[#F2EEE7] hover:text-[#1C1917]'
+              }`}
+            >
+              <Plug className="w-4 h-4 shrink-0" />
+              {sidebarOpen && <span>API &amp; Integrations</span>}
+            </button>
+
+            <button
+              aria-label="Account Security" onClick={() => selectTab('account')}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+                activeTab === 'account'
+                  ? 'bg-[#1C1917] text-white shadow-xs'
+                  : 'text-[#44403C] hover:bg-[#F2EEE7] hover:text-[#1C1917]'
+              }`}
+            >
+              <KeyRound className="w-4 h-4 shrink-0" />
+              {sidebarOpen && <span>Account</span>}
+            </button>
+
+            {isAdmin && (
+              <button
+                aria-label="User Management" onClick={() => selectTab('users')}
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+                  activeTab === 'users'
+                    ? 'bg-[#1C1917] text-white shadow-xs'
+                    : 'text-[#44403C] hover:bg-[#F2EEE7] hover:text-[#1C1917]'
+                }`}
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                {sidebarOpen && <span>Users</span>}
+              </button>
+            )}
           </nav>
 
           {/* Recent Runs Sublist */}
@@ -550,13 +1036,16 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
         {/* User Profile Footer */}
         <div className="p-4 border-t border-[#E7E2D8] flex items-center justify-between">
           {sidebarOpen ? (
-            <div className="flex items-center gap-2.5">
-              <div className="w-7 h-7 rounded-lg bg-[#F2EEE7] border border-[#E0DACE] flex items-center justify-center text-xs font-semibold text-[#1C1917]">
-                A
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-[#F2EEE7] border border-[#E0DACE] flex items-center justify-center text-xs font-semibold text-[#1C1917] shrink-0">
+                {(username || 'A').slice(0, 1).toUpperCase()}
               </div>
-              <div className="text-xs">
-                <div className="font-medium text-[#1C1917]">{username}</div>
-                <div className="text-[10px] text-[#44403C]">Executive Profile</div>
+              <div className="text-xs min-w-0">
+                <div className="font-medium text-[#1C1917] truncate">{username}</div>
+                <div className="text-[10px] text-[#44403C] truncate">
+                  {role ? `${role}` : 'Operator'}
+                  {(organization || tenantId) ? ` · ${organization || tenantId}` : ''}
+                </div>
               </div>
             </div>
           ) : null}
@@ -582,19 +1071,28 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
           <div>
             <h2 className="text-sm font-semibold text-[#1C1917] capitalize">
               {activeTab === 'workbench' && 'Positioning Workbench'}
+              {activeTab === 'studio' && 'Social & Content Studio'}
               {activeTab === 'chat' && 'Agent Chat & /triage Bridge'}
               {activeTab === 'history' && 'Decision History'}
               {activeTab === 'digest' && 'On-demand Executive Digest'}
               {activeTab === 'knowledge' && 'Generated Knowledge Summary'}
+              {activeTab === 'integrations' && 'API & Integrations'}
+              {activeTab === 'account' && 'Account Security'}
+              {activeTab === 'users' && 'User Management'}
               {activeTab === 'settings' && 'Runtime Settings'}
             </h2>
             <p className="text-[11px] text-[#44403C]">
               {activeTab === 'workbench' && 'Choose a specialist, submit a goal, and review the result and its risk flags'}
+              {activeTab === 'studio' && 'Generate blogs, promotional emails, and social posts with personas, two-layer verification, and HITL review'}
               {activeTab === 'chat' && 'Talk to one agent and its memory, or bridge two without their memories mixing'}
               {activeTab === 'history' && 'Audit trail of past strategy executions and CMO ratifications'}
               {activeTab === 'digest' && 'Cross-agent competitor intelligence, grounded in cited sources'}
               {activeTab === 'knowledge' && 'Generated summaries from the selected result; inspect chat for retrieved facts and admitted memory'}
+              {activeTab === 'integrations' && 'Readiness probes, OpenAPI 3.1, MCP & A2A endpoints, and scoped M2M API keys'}
+              {activeTab === 'account' && 'Change your password and manage one-time offline recovery codes'}
+              {activeTab === 'users' && 'Create tenant users, assign roles, issue reset tokens, unlock accounts, and revoke sessions'}
               {activeTab === 'settings' && 'Model provider configuration and inference limits'}
+              {industry ? ` · ${industry}` : ''}
             </p>
           </div>
 
@@ -647,7 +1145,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
                     </span>
                     <button
                       type="submit"
-                      disabled={loading}
+                      disabled={loading || !canExecute}
                       className="px-4 py-2 bg-[#1C1917] hover:bg-[#44403C] text-white font-medium text-xs rounded-xl transition-all shadow-sm flex items-center gap-1.5 disabled:opacity-60"
                     >
                       {loading ? (
@@ -660,6 +1158,12 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
                   </div>
                 </div>
               </form>
+
+              {!canExecute && (
+                <p role="status" className="text-xs text-[#44403C]">
+                  Read-only viewer role — running agents is disabled for this account.
+                </p>
+              )}
 
               <div role="group" aria-label="Select specialist" className="flex flex-wrap items-center gap-2 pb-1 text-xs">
                 {AGENTS.map(({ id, label, Icon }) => (
@@ -731,9 +1235,11 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
 
             {currentData && !loading && (currentData.workflow_type !== 'run' || !currentData.result_available || !currentData.positioning) && (
               <div className="space-y-3">
-                <SavedConversation data={currentData} />
-                <ExecutionDetails metrics={currentData.metrics} />
-                <DecisionReview decisionId={currentData.decision.id} onUpdated={updateReview} />
+                {currentData.workflow_type === 'social_content' && currentData.result_available && currentData.deliverable
+                  ? <ContentDeliverableView data={currentData} />
+                  : <SavedConversation data={currentData} />}
+                {currentData.workflow_type !== 'social_content' && <ExecutionDetails metrics={currentData.metrics} />}
+                <DecisionReview decisionId={currentData.decision.id} userRole={role} onUpdated={updateReview} />
               </div>
             )}
 
@@ -741,8 +1247,40 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
             {currentData?.result_available && currentData.workflow_type === 'run' && currentData.positioning && !loading && (
               <div className="bg-white/90 backdrop-blur-xl border border-[#E7E2D8] rounded-2xl p-6 space-y-6 shadow-[0_8px_30px_rgba(0,0,0,0.04)] print-artifact relative">
 
+                {currentData.notice && (
+                  <div role="status" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{currentData.notice}</span>
+                  </div>
+                )}
+
+                {currentData.grounding && (
+                  <div className="p-3 rounded-xl bg-[#F7F5F0] border border-[#E0DACE] flex flex-wrap items-center gap-2 text-[11px] text-[#1C1917]">
+                    <span className="font-semibold uppercase tracking-wider text-[10px]">Grounding Verification:</span>
+                    <span className={`px-2 py-0.5 rounded font-mono text-[10px] border ${
+                      currentData.grounding.verified === false || currentData.grounding.passed === false
+                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    }`}>
+                      {typeof currentData.grounding.verified === 'boolean'
+                        ? (currentData.grounding.verified ? 'verified' : 'flagged')
+                        : (currentData.grounding.status || 'checked')}
+                    </span>
+                    {typeof currentData.grounding.unsupported_count === 'number' && (
+                      <span className="font-mono text-[10px] text-[#44403C]">
+                        unsupported: {currentData.grounding.unsupported_count}
+                      </span>
+                    )}
+                    {typeof currentData.grounding.supported_count === 'number' && (
+                      <span className="font-mono text-[10px] text-[#44403C]">
+                        supported: {currentData.grounding.supported_count}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <ExecutionDetails metrics={currentData.metrics} />
-                <DecisionReview decisionId={currentData.decision.id} onUpdated={updateReview} />
+                <DecisionReview decisionId={currentData.decision.id} userRole={role} onUpdated={updateReview} />
                 <button onClick={() => {
                   setGoal(`Revise positioning for: ${currentData.goalStatement}`);
                   setCurrentData(null);
@@ -873,16 +1411,28 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
           </div>
         )}
 
+        {activeTab === 'studio' && (
+          <ContentStudio
+            canExecute={canExecute}
+            canReview={canReview}
+            userRole={role}
+            onResult={refreshHistory}
+            onReviewUpdated={updateReview}
+          />
+        )}
+
         {/* Tab 2: Decision History View */}
         {activeTab === 'chat' && (
           <div className="max-w-6xl w-full min-w-0 mx-auto px-6 py-6">
-            <ChatPanel onResult={refreshHistory} />
+            <ChatPanel onResult={refreshHistory} canExecute={canExecute} />
           </div>
         )}
 
         {activeTab === 'history' && (
           <div className="flex-1 max-w-4xl w-full mx-auto px-6 py-8 space-y-4">
-            <h3 className="text-sm font-semibold text-[#1C1917]">Execution History ({history.length})</h3>
+            <h3 className="text-sm font-semibold text-[#1C1917]">
+              Execution History ({historyTotal !== null ? `${history.length} of ${historyTotal}` : history.length})
+            </h3>
             {history.length === 0 && !historyError && !historyLoading ? (
               <div className="p-8 text-center bg-white/80 rounded-2xl border border-[#E7E2D8] text-xs text-[#44403C]">
                 No decision runs executed yet. Run a goal in the workbench to record history.
@@ -890,17 +1440,50 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
             ) : (
               <div className="space-y-3">
                 {history.map((item, idx) => (
-                  <div key={idx} className="p-5 rounded-2xl bg-white/80 border border-[#E7E2D8] space-y-3 shadow-xs">
-                    <div className="flex items-center justify-between">
+                  <div key={item.decision?.id || idx} className="p-5 rounded-2xl bg-white/80 border border-[#E7E2D8] space-y-3 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#1C1917]">{item.decision.selected_option}</span>
-                      <span className="text-[10px] font-mono text-[#44403C]">{item.timestamp}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                        <span className="px-2 py-0.5 rounded bg-[#F2EEE7] text-[#44403C] border border-[#E0DACE]">
+                          {item.workflow_type}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded border ${
+                          item.decision.review_status === 'approved'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : item.decision.review_status === 'rejected'
+                              ? 'bg-red-50 text-red-800 border-red-200'
+                              : item.decision.review_status === 'pending'
+                                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                : 'bg-[#F7F5F0] text-[#44403C] border-[#E0DACE]'
+                        }`}>
+                          {item.decision.review_status}
+                        </span>
+                        {item.decision.escalated && (
+                          <span className="px-2 py-0.5 rounded bg-red-50 text-red-800 border border-red-200 font-semibold">
+                            escalated
+                          </span>
+                        )}
+                        <span className="text-[#44403C]">{item.timestamp}</span>
+                      </div>
                     </div>
                     <button onClick={() => openSaved(item)} className="text-xs text-[#44403C] underline">Open saved result</button>
                     <p className="text-xs text-[#44403C] bg-[#F7F5F0] p-3 rounded-xl border border-[#E0DACE] leading-relaxed">
-                      "{item.positioning?.statement || item.reply || item.answer || 'Original result unavailable for this record.'}"
+                      "{item.positioning?.statement || item.reply || item.answer || item.deliverable?.title || item.deliverable?.subject_line || item.deliverable?.topic_hook || 'Original result unavailable for this record.'}"
                     </p>
                   </div>
                 ))}
+                {historyHasMore && (
+                  <div className="pt-2 text-center">
+                    <button
+                      type="button"
+                      onClick={loadMoreHistory}
+                      disabled={historyLoadingMore}
+                      className="px-4 py-2 rounded-xl border border-[#D4D1C7] bg-white hover:bg-[#F2EEE7] text-xs font-medium text-[#1C1917] disabled:opacity-50"
+                    >
+                      {historyLoadingMore ? 'Loading…' : 'Load more decisions'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -928,7 +1511,7 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
                 )}
                 <button
                   onClick={runDigest}
-                  disabled={digestLoading}
+                  disabled={digestLoading || !canExecute}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#1C1917] text-white shadow-xs hover:bg-[#44403C] disabled:opacity-60 transition-all"
                 >
                   {digestLoading
@@ -949,6 +1532,22 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
               {digestLoading && <p role="status" className="text-xs">Waiting for five agent briefs and the digest synthesis…</p>}
               {digest && (
                 <>
+                  {digest.notice && (
+                    <div role="status" className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{digest.notice}</span>
+                    </div>
+                  )}
+                  {digest.grounding && (
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-[#F7F5F0] border border-[#E0DACE] text-[11px] font-mono text-[#1C1917]">
+                      <span>Grounding:</span>
+                      <span className="font-semibold">
+                        {typeof digest.grounding.verified === 'boolean'
+                          ? (digest.grounding.verified ? 'verified' : 'flagged')
+                          : (digest.grounding.status || 'checked')}
+                      </span>
+                    </div>
+                  )}
                   <ExecutionDetails metrics={digest.metrics} />
                   <div className="p-5 rounded-2xl bg-white/80 border border-[#E7E2D8] space-y-3">
                     <div className="flex items-start justify-between gap-4">
@@ -1073,6 +1672,30 @@ export default function InteractiveConsole({ onBackToCaseStudy }) {
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'integrations' && (
+          <IntegrationsPanel role={role} tenantId={tenantId} organization={organization} />
+        )}
+
+        {activeTab === 'account' && (
+          <AccountPanel
+            username={username}
+            role={role}
+            tenantId={tenantId}
+            organization={organization}
+            onSessionExpired={handleSessionExpired}
+          />
+        )}
+
+        {activeTab === 'users' && isAdmin && (
+          <UsersAdminPanel
+            role={role}
+            currentUsername={username}
+            tenantId={tenantId}
+            organization={organization}
+            onSessionExpired={handleSessionExpired}
+          />
         )}
 
       </main>

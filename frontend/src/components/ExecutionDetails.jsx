@@ -7,6 +7,8 @@ export default function ExecutionDetails({ metrics }) {
   const mode = execution.source === 'live' ? 'Live provider response'
     : execution.source === 'mock' ? 'Mock response' : 'Unknown or mixed execution';
   const measured = (value, unit = '') => typeof value === 'number' && Number.isFinite(value) ? `${value}${unit}` : 'Unavailable';
+  const hasNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+
   return (
     <details aria-label="Execution details" className="text-xs text-[#44403C] break-words">
       <summary>Execution: {mode}</summary>
@@ -16,6 +18,12 @@ export default function ExecutionDetails({ metrics }) {
         <dt>Provider attempts</dt><dd>{measured(execution.attempts)}</dd>
         <dt>Provider latency</dt><dd>{measured(execution.latencyMs, ' ms')}</dd>
         <dt>Reported total tokens</dt><dd>{measured(execution.totalTokens)}</dd>
+        {hasNumber(execution.totalWallMs) && (<><dt>Total wall time</dt><dd>{execution.totalWallMs} ms</dd></>)}
+        {hasNumber(execution.retrievalMs) && (<><dt>Retrieval latency</dt><dd>{execution.retrievalMs} ms</dd></>)}
+        {hasNumber(execution.costUsd) && (<><dt>Estimated cost</dt><dd>${execution.costUsd.toFixed(6)}</dd></>)}
+        {execution.fallbackUsed === true && (<><dt>Fallback model used</dt><dd>Yes</dd></>)}
+        {execution.traceId && (<><dt>Trace ID</dt><dd className="font-mono break-all">{execution.traceId}</dd></>)}
+        {execution.requestId && (<><dt>Request ID</dt><dd className="font-mono break-all">{execution.requestId}</dd></>)}
       </dl>
       {execution.source === 'mock' && <p className="mt-2">Mock output; provider latency and usage are unavailable.</p>}
     </details>

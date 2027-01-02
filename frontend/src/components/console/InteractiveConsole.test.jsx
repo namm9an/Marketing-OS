@@ -173,3 +173,170 @@ it('loads editable starter briefs without making performance or compliance claim
   expect(screen.queryByText(/sub-50ms|SOC2|hyperscaler|GPU cloud/i)).not.toBeInTheDocument();
   expect(fetch.mock.calls.some(([url]) => url === '/api/run')).toBe(false);
 });
+
+it('sends optional tenant on login, enforces viewer RBAC, paginates history, and reopens saved social_content', async () => {
+  const socialRow = {
+    id: 'sc-row-1',
+    selected_option: 'Launch Thread',
+    goal_statement: 'Draft thread',
+    workflow_type: 'social_content',
+    result_available: true,
+    escalated: false,
+    review_status: 'pending',
+    result: {
+      success: true,
+      status: 'completed',
+      content_type: 'social_x_thread',
+      audience_persona: 'dev_community',
+      decision: { id: 'sc-row-1', selected_option: 'Launch Thread', confidence: 'High', reasoning_source: 'langgraph:social:mock' },
+      deliverable: {
+        content_type: 'social_x_thread',
+        topic_hook: 'Ship verifiable claims',
+        posts: ['First verified post', 'Second verified post'],
+        cta: 'Inspect the repo',
+      },
+    },
+  };
+  const page2Row = {
+    id: 'page-2-row',
+    selected_option: 'Second page decision',
+    goal_statement: 'Earlier goal',
+    workflow_type: 'run',
+    result_available: false,
+    review_status: 'approved',
+  };
+  const fetchMock = vi.fn(async (url) => {
+    if (url === '/api/me') return { ok: true, status: 200, json: async () => ({ authenticated: false }) };
+    if (url === '/api/login') {
+      return { ok: true, status: 200, json: async () => ({ authenticated: true, username: 'viewer-user', role: 'viewer', tenant_id: 'acme' }) };
+    }
+    if (url === '/api/history') {
+      return { ok: true, status: 200, json: async () => ({ success: true, history: [socialRow], total: 2, limit: 50, offset: 0, has_more: true, next_offset: 1 }) };
+    }
+    if (url === '/api/history?limit=50&offset=1') {
+      return { ok: true, status: 200, json: async () => ({ success: true, history: [page2Row], total: 2, limit: 50, offset: 1, has_more: false, next_offset: null }) };
+    }
+    if (url.startsWith('/api/decisions/')) {
+      return { ok: true, status: 200, json: async () => ({ decision: { ...socialRow, reviews: [] } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  render(<InteractiveConsole />);
+  fireEvent.change(await screen.findByLabelText('Operator Username'), { target: { value: 'viewer-user' } });
+  fireEvent.change(screen.getByLabelText('Access Password'), { target: { value: 'pw' } });
+  fireEvent.change(screen.getByLabelText('Workspace / Tenant (optional)'), { target: { value: 'acme' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Authenticate Operator' }));
+
+  expect(await screen.findByText(/Read-only viewer role/)).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Run Agent', exact: true })).toBeDisabled();
+  const [, loginOpts] = fetchMock.mock.calls.find(([url]) => url === '/api/login');
+  expect(JSON.parse(loginOpts.body)).toEqual({ username: 'viewer-user', password: 'pw', tenant: 'acme' });
+
+  fireEvent.click(await screen.findByRole('button', { name: /Launch Thread/ }));
+  expect(await screen.findByText('Ship verifiable claims')).toBeVisible();
+  expect(screen.getByText('First verified post')).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Decision History' }));
+  expect(await screen.findByText('Execution History (1 of 2)')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Load more decisions' }));
+  expect(await screen.findAllByText('Second page decision')).toHaveLength(2);
+  expect(screen.getByText('Execution History (2 of 2)')).toBeVisible();
+});
+
+it('shows workbench notice and grounding verification strip when returned', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url) => ({
+    ok: true,
+    status: 200,
+    json: async () => url === '/api/me' ? { authenticated: true, username: 'op', role: 'admin' }
+      : url === '/api/history' ? { history: [] }
+        : url === '/api/run' ? {
+          ...result,
+          notice: 'Quota fallback active',
+          grounding: { verified: true, supported_count: 3, unsupported_count: 0 },
+        }
+          : { decision: { id: 'run-1', review_status: 'unreviewed', reviews: [] } },
+  })));
+  render(<InteractiveConsole />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Run Agent', exact: true }));
+  expect(await screen.findByText('Quota fallback active')).toBeVisible();
+  expect(screen.getByText('supported: 3')).toBeVisible();
+  expect(screen.getByText('unsupported: 0')).toBeVisible();
+});
+
+it('resets password using a reset token and returns to sign in', async () => {
+  const fetchMock = vi.fn(async (url) => {
+    if (url === '/api/me') return { ok: true, status: 200, json: async () => ({ authenticated: false }) };
+    if (url === '/api/v1/auth/password-reset/confirm') {
+      return { ok: true, status: 200, json: async () => ({ success: true }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  render(<InteractiveConsole />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Reset token' }));
+  fireEvent.change(screen.getByLabelText('Reset Token'), { target: { value: ' assay_rst_abc ' } });
+  fireEvent.change(screen.getByLabelText('New Password'), { target: { value: ' reset passphrase 123 ' } });
+  fireEvent.change(screen.getByLabelText('Confirm New Password'), { target: { value: ' reset passphrase 123 ' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }));
+
+  expect(await screen.findByText('Password reset complete. Sign in with your new password.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Authenticate Operator' })).toBeVisible();
+  const [, opts] = fetchMock.mock.calls.find(([url]) => url === '/api/v1/auth/password-reset/confirm');
+  expect(JSON.parse(opts.body)).toEqual({
+    token: 'assay_rst_abc',
+    new_password: ' reset passphrase 123 ',
+  });
+});
+
+it('recovers account using a recovery code and shows remaining count', async () => {
+  const fetchMock = vi.fn(async (url) => {
+    if (url === '/api/me') return { ok: true, status: 200, json: async () => ({ authenticated: false }) };
+    if (url === '/api/v1/auth/recover') {
+      return { ok: true, status: 200, json: async () => ({ success: true, remaining_recovery_codes: 0 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  render(<InteractiveConsole />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Recovery code' }));
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'alice' } });
+  fireEvent.change(screen.getByLabelText('Recovery Code'), { target: { value: 'assay_rc_1111-2222-3333-4444' } });
+  fireEvent.change(screen.getByLabelText('New Password'), { target: { value: 'recovered pass phrase' } });
+  fireEvent.change(screen.getByLabelText('Confirm New Password'), { target: { value: 'recovered pass phrase' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Recover Account' }));
+
+  expect(await screen.findByText(/Account recovered\. 0 recovery codes remaining\./)).toBeVisible();
+  expect(screen.getByText(/Generate fresh recovery codes after signing in\./)).toBeVisible();
+  expect(screen.getByLabelText('Operator Username')).toHaveValue('alice');
+  const [, opts] = fetchMock.mock.calls.find(([url]) => url === '/api/v1/auth/recover');
+  expect(JSON.parse(opts.body)).toEqual({
+    username: 'alice',
+    recovery_code: 'assay_rc_1111-2222-3333-4444',
+    new_password: 'recovered pass phrase',
+  });
+});
+
+it('shows Account tab for all users and Users tab only for admin', async () => {
+  let role = 'operator';
+  vi.stubGlobal('fetch', vi.fn(async (url) => ({
+    ok: true,
+    status: 200,
+    json: async () => url === '/api/me' ? { authenticated: true, username: 'alice', role }
+      : url === '/api/history' ? { history: [] }
+        : url === '/api/v1/users' ? { users: [] } : {},
+  })));
+
+  const { unmount } = render(<InteractiveConsole />);
+  expect(await screen.findByRole('button', { name: 'Account Security' })).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'User Management' })).not.toBeInTheDocument();
+  unmount();
+
+  role = 'admin';
+  render(<InteractiveConsole />);
+  expect(await screen.findByRole('button', { name: 'Account Security' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'User Management' })).toBeVisible();
+});

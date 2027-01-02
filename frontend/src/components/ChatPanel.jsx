@@ -143,10 +143,49 @@ function MemoryVerdict({ verdict }) {
   );
 }
 
+const SOCIAL_PERSONA_OPTIONS = [
+  ['', 'Default persona'],
+  ['enterprise_cto', 'Enterprise CTO'],
+  ['ml_infra_engineer', 'ML Infra Engineer'],
+  ['startup_founder', 'Startup Founder'],
+  ['dev_community', 'Dev Community'],
+  ['procurement_buyer', 'Procurement Buyer'],
+  ['sovereign_govt_buyer', 'Sovereign Govt Buyer'],
+];
+
+const SOCIAL_FORMAT_OPTIONS = [
+  ['', 'Default format'],
+  ['blog_technical', 'Technical Blog'],
+  ['blog_promotional', 'Promotional Blog'],
+  ['email_promotional', 'Promotional Email'],
+  ['social_linkedin', 'LinkedIn Post'],
+  ['social_x_thread', 'X Thread'],
+];
+
+function TurnBadges({ data }) {
+  if (!data?.notice && !data?.escalated) return null;
+  return (
+    <div className="mt-2 space-y-1.5">
+      {data.notice && (
+        <div role="status" className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+          {data.notice}
+        </div>
+      )}
+      {data.escalated && (
+        <div className="inline-flex items-center gap-1.5 text-[11px] text-red-900 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1">
+          <AlertTriangle className="w-3 h-3 shrink-0" />
+          <span>Escalated for review{data.escalation_reason ? `: ${data.escalation_reason}` : ''}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The bridge result: two views kept apart, then merged, with tensions kept visible. */
 function TriageResult({ data }) {
   return (
     <div className="space-y-3">
+      <TurnBadges data={data} />
       <ExecutionDetails metrics={data.metrics} />
       <div className="flex items-center gap-2 text-[11px] text-[#44403C]">
         <Users className="w-3.5 h-3.5" />
@@ -282,7 +321,80 @@ function MemoryInspector({ agent }) {
   );
 }
 
-export default function ChatPanel({ onResult }) {
+/** On-demand saved thread browser — never fetches on mount. */
+function SavedThreadsPanel({ agent, onSelectThread, onNewThread }) {
+  const [open, setOpen] = useState(false);
+  const [threads, setThreads] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const request = useRequestScope();
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const pending = request.begin();
+    setLoading(true);
+    setError(null);
+    apiJson(`/api/chat/threads?agent=${encodeURIComponent(agent)}`, { signal: pending.signal })
+      .then((res) => {
+        if (pending.isCurrent()) setThreads(Array.isArray(res?.threads) ? res.threads : []);
+      })
+      .catch((err) => {
+        if (pending.isCurrent() && err.name !== 'AbortError') setError(err.message);
+      })
+      .finally(() => {
+        if (pending.isCurrent()) setLoading(false);
+      });
+    return request.cancel;
+  }, [open, agent, request]);
+
+  return (
+    <div className="border border-[#E7E2DA] rounded-xl bg-white p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+          className="flex items-center gap-1.5 text-[11px] font-semibold text-[#1C1917]"
+        >
+          {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          Saved threads
+        </button>
+        <button
+          type="button"
+          onClick={onNewThread}
+          className="text-[10px] font-mono text-[#44403C] hover:text-[#1C1917] underline"
+        >
+          New thread
+        </button>
+      </div>
+      {open && (
+        <div className="space-y-1.5">
+          {loading && <div role="status" className="text-[11px] text-[#44403C]">Loading threads…</div>}
+          {error && <div role="alert" className="text-[11px] text-red-700">{error}</div>}
+          {!loading && !error && threads.length === 0 && (
+            <div className="text-[11px] text-[#44403C] italic">No saved threads for {label(agent)}.</div>
+          )}
+          {!loading && threads.length > 0 && (
+            <div className="space-y-1 max-h-48 overflow-y-auto">
+              {threads.map((th) => (
+                <button
+                  key={th.id}
+                  type="button"
+                  onClick={() => onSelectThread(th.id)}
+                  className="w-full text-left px-2 py-1.5 rounded-lg bg-[#FAF9F7] hover:bg-[#F2EEE7] text-[11px] text-[#1C1917] truncate"
+                >
+                  {th.title || th.id}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function ChatPanel({ onResult, canExecute = true }) {
   const [agent, setAgent] = useState('branding');
   const [input, setInput] = useState('');
   const [turns, setTurns] = useState([]);
@@ -290,6 +402,9 @@ export default function ChatPanel({ onResult }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [memoryKey, setMemoryKey] = useState(0);
+  const [socialPersona, setSocialPersona] = useState('');
+  const [socialFormat, setSocialFormat] = useState('');
+  const [saveStandingRule, setSaveStandingRule] = useState(false);
   const endRef = useRef(null);
   const request = useRequestScope();
 
@@ -305,11 +420,46 @@ export default function ChatPanel({ onResult }) {
     setTurns([]);
     setThreadId(null);
     setError(null);
+    setSocialPersona('');
+    setSocialFormat('');
+    setSaveStandingRule(false);
+  };
+
+  const loadThread = async (selectedId) => {
+    const pending = request.begin();
+    setBusy(true);
+    setError(null);
+    try {
+      const data = await apiJson(`/api/chat/thread/${encodeURIComponent(selectedId)}`, { signal: pending.signal });
+      if (!pending.isCurrent()) return;
+      const loaded = (Array.isArray(data?.turns) ? data.turns : []).map((turn) => (
+        turn.role === 'user'
+          ? { role: 'user', text: turn.content }
+          : {
+            role: 'agent',
+            agent: turn.agent || agent,
+            data: {
+              reply: turn.content,
+              recall: {
+                memories: turn.recalled_memories || [],
+                facts: turn.recalled_facts || [],
+                graph: [],
+              },
+            },
+          }
+      ));
+      setThreadId(selectedId);
+      setTurns(loaded);
+    } catch (err) {
+      if (pending.isCurrent() && err.name !== 'AbortError') setError(err.message);
+    } finally {
+      if (pending.isCurrent()) setBusy(false);
+    }
   };
 
   const send = async () => {
     const raw = input.trim();
-    if (!raw || busy) return;
+    if (!raw || busy || !canExecute) return;
 
     const bridge = parseTriage(raw);
     if (bridge && (bridge.agents.length !== 2 || new Set(bridge.agents).size !== 2 || !bridge.message)) {
@@ -323,6 +473,13 @@ export default function ChatPanel({ onResult }) {
     setTurns((t) => [...t, { role: 'user', text: bridge ? bridge.message : raw, bridge: bridge?.agents }]);
     const pending = request.begin();
 
+    const chatBody = { agent, message: raw, thread_id: threadId };
+    if (agent === 'social') {
+      if (socialPersona) chatBody.audience_persona = socialPersona;
+      if (socialFormat) chatBody.content_type = socialFormat;
+      if (saveStandingRule) chatBody.save_standing_rule = true;
+    }
+
     try {
       const data = await apiJson(bridge ? '/api/triage' : '/api/chat', {
         method: 'POST',
@@ -330,7 +487,7 @@ export default function ChatPanel({ onResult }) {
         body: JSON.stringify(
           bridge
             ? { agents: bridge.agents, message: bridge.message, thread_id: null }
-            : { agent, message: raw, thread_id: threadId },
+            : chatBody,
         ),
       });
       if (!pending.isCurrent()) return;
@@ -407,6 +564,7 @@ export default function ChatPanel({ onResult }) {
               <div key={i} className="border border-[#E7E2DA] rounded-xl p-3 bg-white">
                 <div className="text-[11px] font-semibold text-[#1C1917] mb-1.5">{label(t.agent)}</div>
                 <div className="text-[14px] text-[#1C1917] leading-relaxed whitespace-pre-wrap">{t.data.reply}</div>
+                <TurnBadges data={t.data} />
                 <ExecutionDetails metrics={t.data.metrics} />
                 <RecallDisclosure recall={t.data.recall} />
                 <MemoryVerdict verdict={t.data.memory} />
@@ -430,7 +588,44 @@ export default function ChatPanel({ onResult }) {
         )}
 
         {/* Composer */}
-        <div className="mt-3">
+        <div className="mt-3 space-y-2">
+          {!canExecute && (
+            <p className="text-[11px] text-[#44403C]">Read-only viewer role — sending chat messages is disabled.</p>
+          )}
+          {agent === 'social' && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <label className="sr-only" htmlFor="chat-social-persona">Audience Persona</label>
+              <select
+                id="chat-social-persona"
+                value={socialPersona}
+                onChange={(e) => setSocialPersona(e.target.value)}
+                className="rounded-lg border border-[#E7E2DA] bg-white px-2 py-1 text-[11px] text-[#1C1917]"
+              >
+                {SOCIAL_PERSONA_OPTIONS.map(([val, text]) => (
+                  <option key={val || 'default'} value={val}>{text}</option>
+                ))}
+              </select>
+              <label className="sr-only" htmlFor="chat-social-format">Content Format</label>
+              <select
+                id="chat-social-format"
+                value={socialFormat}
+                onChange={(e) => setSocialFormat(e.target.value)}
+                className="rounded-lg border border-[#E7E2DA] bg-white px-2 py-1 text-[11px] text-[#1C1917]"
+              >
+                {SOCIAL_FORMAT_OPTIONS.map(([val, text]) => (
+                  <option key={val || 'default'} value={val}>{text}</option>
+                ))}
+              </select>
+              <label className="inline-flex items-center gap-1.5 text-[#44403C] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={saveStandingRule}
+                  onChange={(e) => setSaveStandingRule(e.target.checked)}
+                />
+                <span>Save as standing voice rule</span>
+              </label>
+            </div>
+          )}
           {draft && draft.agents.length === 2 && (
             <div className="mb-1.5 text-[11px] text-[#44403C]">
               bridging <span className="font-medium">{draft.agents.map(label).join(' + ')}</span> — they answer
@@ -445,14 +640,15 @@ export default function ChatPanel({ onResult }) {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
               }}
+              disabled={!canExecute}
               rows={2}
               placeholder={`Ask ${label(agent)}, or type /triage to bridge two agents…`}
-              className="flex-1 min-w-0 resize-none border border-[#E7E2DA] rounded-xl px-3 py-2 text-[13px] text-[#1C1917] placeholder:text-[#44403C] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="flex-1 min-w-0 resize-none border border-[#E7E2DA] rounded-xl px-3 py-2 text-[13px] text-[#1C1917] placeholder:text-[#44403C] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30 disabled:opacity-50"
             />
             <button
               aria-label="Send message"
               onClick={send}
-              disabled={busy || !input.trim()}
+              disabled={busy || !canExecute || !input.trim()}
               className="px-4 rounded-xl bg-[#1C1917] text-white disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-90 transition-all"
             >
               {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -463,6 +659,17 @@ export default function ChatPanel({ onResult }) {
 
       <div className="space-y-3">
         <MemoryInspector key={`${agent}-${memoryKey}`} agent={agent} />
+        <SavedThreadsPanel
+          agent={agent}
+          onSelectThread={loadThread}
+          onNewThread={() => {
+            request.cancel();
+            setBusy(false);
+            setTurns([]);
+            setThreadId(null);
+            setError(null);
+          }}
+        />
         <div className="text-[11px] text-[#44403C] leading-relaxed">
           A joint namespace is readable by its two members and nobody else. A `/triage` turn is
           written there and to neither private side. Compare the namespace contents before and
