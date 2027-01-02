@@ -1,0 +1,309 @@
+@property --lerp {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+/* Screen 5B · Item 10 — 4-Mechanism Arrakis Walkthrough (`#platform` Part B)
+ * Sticky left rail (`> GROUND`, `SPECIALISE`, `GOVERN`, `SYNTHESISE`) + 4 scroll-lifting spotlight frames
+ * on Assay's unified `#09090b` + `var(--mos-blueprint-grain)` surface (ZERO cobalt blue, ZERO hover popups). */
+.mos-mech-wrap {
+  position: relative;
+  width: min(1440px, 100%);
+  margin-inline: auto;
+  padding: clamp(96px, 9vw, 132px) clamp(20px, 4.6vw, 76px) clamp(110px, 10.5vw, 140px);
+  scroll-margin-top: 96px;
+}
+
+.mos-mech-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: clamp(32px, 4.5vw, 72px);
+  align-items: start;
+}
+
+/* Sticky Left Rail: plain uppercase mono matching Arrakis Image 2 */
+.mos-mech-rail {
+  position: sticky;
+  top: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.marketing-page .mos-mech-rail-btn,
+.mos-mech-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #7c7a74;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  text-align: left;
+  cursor: pointer;
+  transition: color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.marketing-page .mos-mech-rail-btn:active,
+.mos-mech-rail-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .marketing-page .mos-mech-rail-btn:hover,
+  .mos-mech-rail-btn:hover {
+    color: #d6d4cd;
+    background: transparent;
+  }
+}
+
+.marketing-page .mos-mech-rail-btn.is-active,
+.mos-mech-rail-btn.is-active {
+  color: #f4f3ef;
+  font-weight: 500;
+}
+
+.marketing-page .mos-mech-rail-btn:focus-visible,
+.mos-mech-rail-btn:focus-visible {
+  outline: 1.5px solid #ff5a37;
+  outline-offset: 2px;
+}
+
+.mos-mech-chevron {
+  display: inline-block;
+  width: 10px;
+  flex: 0 0 10px;
+  color: #f4f3ef;
+}
+
+/* 4 Vertically Stacked Spotlight Frames */
+.mos-mech-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 64px;
+}
+
+.mos-mech-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+  gap: clamp(32px, 4.4vw, 64px);
+  align-items: stretch;
+  padding: clamp(28px, 3vw, 40px);
+  border-top: 1px dashed rgba(244, 243, 239, 0.14);
+  border-bottom: 1px dashed rgba(244, 243, 239, 0.14);
+  opacity: 0;
+  transform: scale(0.95) translateY(18px);
+  transform-origin: center top;
+  transition:
+    opacity 540ms var(--ease-out),
+    transform 600ms var(--ease-out),
+    border-color 240ms var(--ease-out);
+}
+
+.mos-mech-card.is-visible {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+}
+
+.mos-mech-card.is-active {
+  border-top-color: rgba(244, 243, 239, 0.24);
+  border-bottom-color: rgba(244, 243, 239, 0.24);
+}
+
+/* Crisp 9px solid outer corner ticks matching Arrakis Image 2 */
+.mos-mech-tick {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  border-color: rgba(244, 243, 239, 0.34);
+  border-style: solid;
+  border-width: 0;
+}
+
+.mos-mech-tick-tl {
+  top: -1px;
+  left: 0;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.mos-mech-tick-tr {
+  top: -1px;
+  right: 0;
+  border-top-width: 1px;
+  border-right-width: 1px;
+}
+
+.mos-mech-tick-bl {
+  bottom: -1px;
+  left: 0;
+  border-bottom-width: 1px;
+  border-left-width: 1px;
+}
+
+.mos-mech-tick-br {
+  bottom: -1px;
+  right: 0;
+  border-bottom-width: 1px;
+  border-right-width: 1px;
+}
+
+/* Left Half: Crisp White Stipple Plate matching Screen 4 Orb (`orb-white-grain.webp`, ZERO brown/copper gradients) */
+.mos-mech-plate {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 560 / 430;
+  will-change: transform;
+}
+
+.mos-mech-plate-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.mos-mech-plate-bg img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.92;
+}
+
+@media (min-width: 901px) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .mos-mech-plate {
+    transform: translate3d(0, calc(clamp(-12px, var(--lerp, 0) * 0.3px, 12px)), 0);
+  }
+}
+
+.mos-mech-svg {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mos-mech-dash {
+  stroke-dashoffset: 0;
+  animation: mosMechDashFlow 3.2s linear infinite;
+}
+
+@keyframes mosMechDashFlow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+
+/* Right Half: Top 2-line Headline -> Wide Negative Space -> 2-3 Short Bottom Lines (Exact Arrakis Image 2) */
+.mos-mech-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-block: clamp(8px, 1vw, 16px);
+  gap: clamp(48px, 8vw, 120px);
+}
+
+.mos-mech-headline {
+  margin: 0;
+  max-width: 19ch;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 2.55vw, 36px);
+  font-weight: 400;
+  line-height: 1.12;
+  letter-spacing: -0.022em;
+  color: #f4f3ef;
+  text-wrap: balance;
+}
+
+.mos-mech-body {
+  margin: 0;
+  max-width: 44ch;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 300;
+  line-height: 1.6;
+  color: #b0aea7;
+  text-wrap: pretty;
+}
+
+/* Responsive Narrow Viewports (<= 900px) */
+@media (max-width: 900px) {
+  .mos-mech-wrap {
+    padding: 76px 18px 84px;
+  }
+
+  .mos-mech-grid {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+
+  .mos-mech-rail {
+    position: relative;
+    top: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 0 0 14px;
+    border-bottom: 1px solid rgba(244, 243, 239, 0.14);
+  }
+
+  .marketing-page .mos-mech-rail-btn,
+  .mos-mech-rail-btn {
+    width: auto;
+    padding: 6px 8px;
+  }
+
+  .mos-mech-stack {
+    gap: 44px;
+  }
+
+  .mos-mech-card {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    padding: 24px 16px;
+  }
+
+  .mos-mech-copy {
+    gap: 20px;
+    padding-block: 0;
+  }
+
+  .mos-mech-headline {
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mos-mech-card {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+
+  .mos-mech-plate {
+    transform: none;
+  }
+
+  .mos-mech-dash {
+    animation: none;
+  }
+}
