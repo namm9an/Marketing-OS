@@ -16,9 +16,37 @@
   --status-escalated: #B45309;
   --status-blocked: #B91C1C;
 
-  --font-display: 'Satoshi', 'Plus Jakarta Sans', -apple-system, sans-serif;
-  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --font-display: 'Roundo', sans-serif;
+  --font-sans: 'Erode', serif;
+  --font-mono: 'Roundo', sans-serif;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* 12-column grid, 3-size scale, single accent & micro-interaction timing */
+  --grid-cols: 12;
+  --grid-gap: 24px;
+  --grid-margin: 72px;
+  --type-display: clamp(2rem, 3.4vw, 3.5rem);
+  --type-body: clamp(0.95rem, 1.05vw, 1.0625rem);
+  --type-label: 0.75rem;
+  --mos-accent: #ff5a37;
+  --mos-bg: #09090b;
+  --mos-surface: #141312;
+  --mos-ink: #f4f3ef;
+  --mos-ink-soft: #a19e96;
+  --mos-line: rgba(244, 243, 239, 0.14);
+  --mi-duration: 150ms;
+  --mi-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (max-width: 767px) {
+  :root {
+    --grid-cols: 4;
+    --grid-gap: 16px;
+    --grid-margin: 20px;
+  }
 }
 
 @layer base {
@@ -28,6 +56,11 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  ::selection {
+    background: rgba(29, 78, 216, 0.16);
+    color: #111315;
   }
 
   /* Focus ring discipline for keyboard accessibility */
@@ -42,7 +75,6 @@
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
   }
 }
 

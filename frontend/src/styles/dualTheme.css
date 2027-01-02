@@ -1,0 +1,249 @@
+/* Marketing OS Dual-Theme Token System (Locked 1 December 2026)
+ * Light Theme: Warm Alabaster #f2f0ea + Deep Ink #111110 + Stone #5c5952 + Bronze Gate #7a5c14
+ * Dark Theme:  Jet Obsidian #09090b  + Bone White #f4f3ef + Ash #9a9891 + Burnt Copper Horizon
+ * Shared Accents: Surgical Vermilion #ff5a37 + Champagne Human Review Gate #e5c878
+ */
+
+@property --progress {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --spotlight-angle {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --spotlight-distance {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --mos-ground: #09090b;
+  --mos-surface: #121316;
+  --mos-surface-elevated: #17181d;
+  --mos-glass: rgba(18, 19, 22, 0.78);
+  --mos-hairline: #26262a;
+  --mos-hairline-alpha: rgba(244, 243, 239, 0.09);
+  --mos-hairline-strong: rgba(244, 243, 239, 0.22);
+  --mos-ink: #f4f3ef;
+  --mos-muted: #9a9891;
+  --mos-accent: #ff5a37;
+  --mos-accent-text: #ff8266;
+  --mos-gate-fill: #e5c878;
+  --mos-gate-ink: #09090b;
+  --mos-gate-text: #e5c878;
+  --mos-gate-border: rgba(229, 200, 120, 0.45);
+  --mos-horizon-deep: #4a1f0c;
+  --mos-horizon-core: #b85d27;
+  --mos-horizon-crest: #e08c4a;
+  --mos-card-radius: 5px;
+  --mos-card-shadow: 0 18px 44px -22px rgba(0, 0, 0, 0.65);
+
+  --st-ease: cubic-bezier(0.86, 0, 0.31, 1);
+  --st-ease-2: cubic-bezier(0.35, 0.35, 0, 1);
+  --st-duration: 1.5s;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --mos-ground: #f2f0ea;
+  --mos-surface: #faf9f5;
+  --mos-surface-elevated: #ffffff;
+  --mos-glass: rgba(250, 249, 245, 0.84);
+  --mos-hairline: #d8d5cc;
+  --mos-hairline-alpha: rgba(17, 17, 16, 0.09);
+  --mos-hairline-strong: rgba(17, 17, 16, 0.22);
+  --mos-ink: #111110;
+  --mos-muted: #5c5952;
+  --mos-accent: #ff5a37;
+  --mos-accent-text: #c83717;
+  --mos-gate-fill: #e5c878;
+  --mos-gate-ink: #111110;
+  --mos-gate-text: #7a5c14;
+  --mos-gate-border: #7a5c14;
+  --mos-horizon-deep: #4a1f0c;
+  --mos-horizon-core: #b85d27;
+  --mos-horizon-crest: #e08c4a;
+  --mos-card-radius: 5px;
+  --mos-card-shadow: 0 12px 32px -16px rgba(17, 17, 16, 0.22);
+}
+
+/* Bridge legacy foundation tokens onto the active dual-theme system */
+.marketing-page {
+  --ink: var(--mos-ink);
+  --paper: var(--mos-ground);
+  --yellow: var(--mos-gate-fill);
+  --peach: var(--mos-horizon-crest);
+  --brown: var(--mos-muted);
+  --rule: var(--mos-hairline);
+  background: var(--mos-ground);
+  color: var(--mos-ink);
+  transition: background-color 200ms var(--ease-out), color 200ms var(--ease-out);
+}
+
+.marketing-page ::selection {
+  background: rgba(255, 90, 55, 0.3);
+  color: #f4f3ef;
+}
+
+.marketing-page :focus-visible {
+  outline: 2px solid var(--mos-accent);
+  outline-offset: 4px;
+}
+
+.marketing-page .agent-review-state {
+  background: rgba(200, 55, 23, 0.1);
+  border: 1px solid rgba(200, 55, 23, 0.35);
+  color: #c83717;
+  font-weight: 600;
+  border-radius: 3px;
+}
+
+[data-theme='dark'] .marketing-page .agent-review-state {
+  background: rgba(255, 90, 55, 0.14);
+  border: 1px solid rgba(255, 90, 55, 0.45);
+  color: #ff8266;
+}
+
+/* Strip stray legacy --yellow fills on Dark Theme so obsidian + ash + vermilion stays crisp */
+[data-theme='dark'] .marketing-page .ib--primary {
+  --ib-bg: #f4f3ef;
+  --ib-fg: #09090b;
+  --ib-border: #f4f3ef;
+  --ib-fill: #ff5a37;
+  --ib-hover-fg: #09090b;
+  --ib-dot-color: #09090b;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .marketing-page .ib--picker[aria-pressed='true'],
+[data-theme='dark'] .marketing-page .ib--explain[aria-expanded='true'] {
+  --ib-bg: #f4f3ef;
+  --ib-fg: #09090b;
+  --ib-border: #f4f3ef;
+  --ib-fill: #ff5a37;
+  --ib-hover-fg: #09090b;
+  --ib-dot-color: #09090b;
+  box-shadow: none;
+}
+
+[data-theme='dark'] .marketing-page .comparison-dropdown-badge {
+  background: var(--mos-surface-elevated);
+  border-color: var(--mos-hairline-strong);
+  color: var(--mos-ink);
+}
+
+[data-theme='dark'] .marketing-page .comparison-dropdown[data-open='true'] .comparison-dropdown-trigger,
+[data-theme='dark'] .marketing-page .comparison-dropdown-trigger:focus-visible {
+  background: rgba(244, 243, 239, 0.06);
+  border-color: var(--mos-hairline-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-theme='dark'] .marketing-page .comparison-dropdown-trigger:hover {
+    background: rgba(244, 243, 239, 0.06);
+    border-color: var(--mos-hairline-strong);
+  }
+}
+
+[data-theme='dark'] .marketing-page .comparison-dropdown-menu {
+  background: var(--mos-surface);
+  border-color: var(--mos-hairline-strong);
+  box-shadow: 0 18px 42px -18px rgba(0, 0, 0, 0.72);
+}
+
+[data-theme='dark'] .marketing-page .comparison-dropdown-item.is-active,
+[data-theme='dark'] .marketing-page .comparison-dropdown-item.is-selected {
+  background: rgba(244, 243, 239, 0.09);
+  border-color: var(--mos-hairline-strong);
+  color: var(--mos-ink);
+}
+
+[data-theme='dark'] .marketing-page .comparison-dropdown-check {
+  color: var(--mos-accent);
+}
+
+[data-theme='dark'] .marketing-page.with-grain::before {
+  mix-blend-mode: screen;
+  opacity: 0.075;
+}
+
+[data-theme='dark'] .marketing-page .agent-example {
+  background: var(--mos-surface);
+  border-color: var(--mos-hairline-strong);
+}
+
+[data-theme='dark'] .marketing-page .agent-example::before {
+  background: var(--mos-ground);
+  border-color: var(--mos-hairline-strong);
+}
+
+[data-theme='dark'] .connected-dossier {
+  z-index: 55;
+  background: var(--mos-surface);
+  color: var(--mos-ink);
+  border-color: var(--mos-hairline-strong);
+}
+
+.connected-dossier {
+  z-index: 55;
+}
+
+.marketing-page .connected-artifact-tabs button[aria-pressed='true'] {
+  background: var(--mos-ink);
+  border-color: var(--mos-ink);
+  color: var(--mos-ground);
+}
+
+.marketing-page .connected-step-btn:is(:hover, :focus-visible) {
+  border-color: var(--mos-ink);
+  background: color-mix(in srgb, var(--mos-ink) 10%, transparent);
+}
+
+[data-theme='dark'] .connected-dossier::backdrop {
+  background: rgba(9, 9, 11, 0.72);
+}
+
+/* @skiper-ui/skiper26 View Transition API radial theme wipe */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+@keyframes mos-theme-wipe {
+  from {
+    clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 0%));
+  }
+  to {
+    clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 0%));
+  }
+}
+
+html.mos-vt-active::view-transition-new(root) {
+  animation: mos-theme-wipe 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marketing-page {
+    transition: none;
+  }
+  html.mos-vt-active::view-transition-new(root) {
+    animation: none;
+  }
+}
